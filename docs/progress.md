@@ -1,5 +1,26 @@
 # 变更记录
 
+## 2026-12-10 — SNI 测速全部失败时不再无声退出
+
+移植 7 月留在 `claude/vless-tcp-reality-panel-2uz461` 分支上、一直没有合并的修复。
+
+- **现象**：SNI 候选域名全部测速失败（出口被墙、DNS 被拦、`openssl s_client` 超时）
+  时，安装或编辑节点在打印"all test domains timed out"之后直接以状态 1 退出，没有
+  任何提示。`vision`、`xhttp`、`both`、`anytls`、`anytls_reality` 未指定 `reym=` 时都会
+  走到这里。
+- **根因**：`select_best_sni` 以 `prompt_sni_choice "" ""` 调用，后者用 `local -n` 绑定
+  两个数组名；空名使绑定失败，随后展开未定义的 nameref 在 `set -u` 下终止进程，而
+  两处 `2>/dev/null` 把 bash 的报错一并吞掉。
+- **修复**：传入真实的空数组；`prompt_sni_choice` 对空名退化为空列表，不再屏蔽错误。
+  菜单照常出现，手动输入与默认域名仍可用。
+
+影响范围：`lib/30_provision_network.sh` 的 `select_best_sni` 与 `prompt_sni_choice`。
+测速有结果时的行为不变。
+
+验证方式：`tests/test_remote_branch_features.sh` 新增 `sni-zero-results-contract`，在
+pty 下驱动 `select_best_sni`、让全部测速失败，断言进入菜单并选中默认域名；该场景在
+未修复的代码上以"exit 1"失败。基线补丁新增 `tests/fixtures/sni-zero-results.patch`。
+
 ## 2026-11-18 — 修复可选配置加密写出多行密文
 
 `ENABLE_CONFIG_ENCRYPTION=true` 且密钥文件存在时，节点文件里的敏感字段会被写坏。
