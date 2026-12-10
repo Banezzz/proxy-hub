@@ -21,6 +21,56 @@
 pty 下驱动 `select_best_sni`、让全部测速失败，断言进入菜单并选中默认域名；该场景在
 未修复的代码上以"exit 1"失败。基线补丁新增 `tests/fixtures/sni-zero-results.patch`。
 
+## 2026-11-18 — 协议刷新的后续：Xray 承载 Hysteria2、shortId 升级项
+
+叠在同日的配置加密修复（见下一条）之上。
+
+- **Hysteria2 可由 Xray 承载**。`hy2core=xray`（安装）或节点编辑里的"切换承载内核"。
+  默认仍是 sing-box；两个后端对客户端等价，分享链接不变。节点归属的判断收拢到
+  `node_core_of` 一处。Xray 不支持的组合（ACME、OpenRC 上的端口跳跃、低于 v26.3.27）
+  在写入任何东西之前被拒绝。端口跳跃的 NAT 规则同时挂到 xray 服务。
+- **升级向导新增 `node.<name>.shortid`**（可选、会改链接、默认不勾选），说明里写明
+  收益有限。
+- `help` 补上协议刷新时新增却没有列出的 Hysteria2 / REALITY / VLESS 安装参数。
+- **合并前的审查修复（2026-12-10）**：
+  - 从 sing-box 切到 Xray 原先必然失败：`cmd_regenerate` 先用新配置重启 Xray，而
+    sing-box 仍占着同一个 UDP 端口；节点文件此时已写成 `HY2_CORE=xray`，每次重试都
+    失败。现在由 `hy2_apply_core` 先让 sing-box 放下端口；失败时 `hy2_switch_core`
+    把节点退回原内核，即使失败的那个内核起不来也能恢复。
+  - 编辑菜单设置端口跳跃范围时补上 OpenRC + Xray 的拒绝，与安装、切换一致
+    （`hy2_edit_hop_range`），此前可绕过，重启后规则丢失。
+  - 未安装 Xray 时切换不再误报"Xray 版本过低"；改为应用时安装、装好后核对版本。
+
+影响范围：Hysteria2 的安装、编辑、回滚、两个内核的配置渲染与节点计数、端口跳跃
+drop-in；升级扫描与执行；`help`。节点 env 新增可选字段 `HY2_CORE`。
+
+兼容性：
+
+- `HY2_CORE` 缺失即 sing-box，既有 Hysteria2 节点的归属、配置与链接都不变。
+- `rollback_candidate_node` 增加可选的第三个参数（内核），省略时按协议的默认归属，
+  既有调用方式不变。
+- Xray 承载的 Hysteria2 沿用配置加密修复后的约定：密文解不开时整次渲染失败。
+
+验证方式：`bash tests/test_protocol_refresh.sh`（27 个场景）与
+`bash tests/test_upgrade.sh`。Hysteria2 的两个后端在提供真实内核时由
+`hysteria2-interop` 场景做回环互通：真实 Xray 26.11.9 / sing-box 1.14.4 作服务端、
+真实 sing-box 作客户端，每个后端 6 次探测（明文、错误密码、多余混淆、匹配的
+Salamander、缺混淆、错误混淆密码）加 1 个无入站对照，共 13 次，全部符合预期。这同时
+是 sing-box 后端 Salamander 选项的首次端到端证据。`xray -test` 不能替代这一步：实测
+它接受了传输键写错的 Hysteria2 入站，也接受了没有 TLS 的版本。
+
+审查修复的验证：`hysteria2-core-switch` 场景用模拟服务建模"两个内核不能监听同一个
+UDP 端口"，覆盖双向切换、Xray 或 sing-box 起不来时的恢复、Xray 未安装与版本过低、
+OpenRC 上的跳跃范围；原来的"先重启 Xray"顺序在该模型下失败，四处修复逐一撤掉时场景
+都会失败。
+
+未验证：Xray 承载的 Hysteria2 在 IPv6 上的行为（验证环境没有 IPv6），以及切换内核在
+真实 Xray / sing-box 上的端口释放（审查环境无法运行真实内核，端口冲突由模拟服务
+建模），前者见 `docs/audits.md`。菜单的读终端部分本身没有自动化测试，它调用的
+`hy2_switch_core` 与 `hy2_edit_hop_range` 有。`tests/test_loader.sh` 与
+`tests/test_xray_transaction.sh` 在该环境中仍各有一个与本轮无关、改动前就存在的失败
+用例。
+
 ## 2026-11-18 — 修复可选配置加密写出多行密文
 
 `ENABLE_CONFIG_ENCRYPTION=true` 且密钥文件存在时，节点文件里的敏感字段会被写坏。
