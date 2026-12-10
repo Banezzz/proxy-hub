@@ -231,62 +231,110 @@
 @@ -8503 +8632 @@
 -            rollback_candidate_node "$PROTOCOL_TYPE" "$CURRENT_NODE_NAME" || \
 +            rollback_candidate_node "$PROTOCOL_TYPE" "$CURRENT_NODE_NAME" "$install_core" || \
-@@ -8783,0 +8913 @@
-+    local core_changed=false
-@@ -8830,0 +8961,3 @@
+@@ -8776,0 +8906,42 @@
++# 把 Hysteria2 节点按当前 HY2_CORE 落到对应内核上（节点文件已由 save_env 写好）。
++# 同一个 UDP 端口不能被两个内核同时监听，所以顺序是"旧内核先放下端口，新内核再
++# 启动"：切到 Xray 时先同步 sing-box（节点已不归它；没有别的 sing-box 节点时它会被
++# 停掉），再由 cmd_regenerate 重建并重启 Xray；切回 sing-box 时 cmd_regenerate 本身
++# 就是先重建 Xray、后同步 sing-box。
++hy2_apply_core() {
++    if [[ "${HY2_CORE:-}" == "xray" ]]; then
++        install_xray || return 1
++        hy2_core_allowed xray || return 1
++        singbox_sync || return 1
++    fi
++    cmd_regenerate
++}
++
++# 切换承载内核；失败时把节点退回原内核并重新应用，保证节点文件与实际运行的内核
++# 一致，节点继续由原内核提供服务。恢复是尽力而为的：失败的往往正是其中一个内核，
++# 它的故障不能妨碍另一个内核重新接回本节点。cmd_regenerate 在 Xray 起不来时已把
++# Xray 配置恢复为不含本节点的备份，不会占着这个端口。
++# Usage: hy2_switch_core OLD_CORE   （HY2_CORE 已是新值，节点文件已保存）
++hy2_switch_core() {
++    local old_core="$1" restored=0
++    hy2_apply_core && return 0
++    log_error "$(t2 "切换承载内核失败，正在恢复到原内核" "Switching cores failed; restoring the previous core")"
++    HY2_CORE="$old_core"
++    save_env
++    if [[ "$old_core" == "xray" ]]; then
++        # 先让 sing-box 放下端口；它若起不来，端口本来也没被占着。
++        singbox_sync || true
++        cmd_regenerate && restored=1
++    else
++        cmd_regenerate && restored=1
++        (( restored )) || { singbox_sync && restored=1; }
++    fi
++    if (( restored )); then
++        log_info "$(t2 "节点已由原内核继续承载" "The node is served by its previous core again")"
++    else
++        log_error "$(t2 "恢复原内核也失败了，请检查服务状态后执行 regen" \
++            "Restoring the previous core also failed; check the services, then run regen")"
++    fi
++    return 1
++}
++
+@@ -8783,0 +8955,2 @@
++    # 与进入编辑时的内核比较，而不是记"切换过"：连按两次 6 等于没有切换。
++    local hy2_core_before="${HY2_CORE:-}"
+@@ -8830,0 +9004,3 @@
 +                echo -e "  ${GREEN}6.${NC} 切换承载内核 / Switch core    ${GRAY}($([[ "$HY2_CORE" == "xray" ]] && echo Xray || echo sing-box))${NC}"
 +                menu_note "$(t2 "sing-box 与 Xray 都能承载 Hysteria2，切换不改变分享链接。机器上只有 Xray 节点时，切到 Xray 可以少维护一个内核。" \
 +                    "Both sing-box and Xray can host Hysteria2 and switching keeps the share link. With only Xray nodes otherwise, Xray means one core less to maintain.")"
-@@ -8839 +8972 @@
+@@ -8839 +9015 @@
 -        echo -n "  选择要修改的项 / Select [0-5]: "
 +        echo -n "  选择要修改的项 / Select [0-6]: "
-@@ -8954,0 +9088,10 @@
+@@ -8948,2 +9124 @@
+-                if [[ -z "$new_hop" ]]; then
+-                    HY2_HOP_PORTS=""
++                if hy2_edit_hop_range "$new_hop"; then
+@@ -8951 +9126,7 @@
+-                elif apply_hy2_hop_range "$new_hop"; then
++                fi ;;
++
 +            hysteria2:6)
 +                local target_core="xray"
 +                [[ "$HY2_CORE" == "xray" ]] && target_core="singbox"
 +                if hy2_core_allowed "$target_core"; then
 +                    [[ "$target_core" == "xray" ]] && HY2_CORE="xray" || HY2_CORE=""
-+                    core_changed=true
-+                    changed=true
+@@ -8952,0 +9134,3 @@
 +                    log_info "$(t2 "应用后将由 $target_core 承载" "Will be hosted by $target_core once applied")"
-+                fi ;;
-+
-@@ -8974,0 +9118,6 @@
++                    [[ "$target_core" == "xray" && ! -x "$XRAY_BIN" ]] && \
++                        log_info "$(t2 "Xray 尚未安装，应用时会先安装" "Xray is not installed yet; it will be installed when applying")"
+@@ -8974,0 +9159,6 @@
 +    # 自签名 TLS 协议改了 SNI：重新生成证书（CN 跟随新 SNI）。与承载内核无关。
 +    if [[ "$proto_type" == "anytls" || ( "$proto_type" == "hysteria2" && -z "$HY2_DOMAIN" ) ]] && $sni_changed; then
 +        rm -f "$SINGBOX_CERT_DIR/${CURRENT_NODE_NAME}.crt" "$SINGBOX_CERT_DIR/${CURRENT_NODE_NAME}.key" 2>/dev/null
 +        gen_selfsigned_cert "$CURRENT_NODE_NAME" "$SNI" || return 1
 +    fi
 +
-@@ -8976,5 +9125,8 @@
+@@ -8976,5 +9166,5 @@
 -    if [[ "$proto_type" == "anytls" || "$proto_type" == "anytls_reality" || "$proto_type" == "hysteria2" ]]; then
 -        # 自签名 TLS 协议改了 SNI：重新生成证书（CN 跟随新 SNI）。
 -        if [[ "$proto_type" == "anytls" || ( "$proto_type" == "hysteria2" && -z "$HY2_DOMAIN" ) ]] && $sni_changed; then
 -            rm -f "$SINGBOX_CERT_DIR/${CURRENT_NODE_NAME}.crt" "$SINGBOX_CERT_DIR/${CURRENT_NODE_NAME}.key" 2>/dev/null
 -            gen_selfsigned_cert "$CURRENT_NODE_NAME" "$SNI" || return 1
-+    if $core_changed; then
-+        # 节点换了内核：两个内核的配置都要重建，新内核可能还没装。
-+        if [[ "$HY2_CORE" == "xray" ]]; then
-+            install_xray || return 1
-+        fi
-+        if ! cmd_regenerate; then
-+            log_error "$(t2 "应用失败：切换内核后配置未能生效" "Apply failed: the configuration did not come up after switching cores")"
++    if [[ "$proto_type" == "hysteria2" && "${HY2_CORE:-}" != "$hy2_core_before" ]]; then
++        if ! hy2_switch_core "$hy2_core_before"; then
++            log_error "$(t2 "应用失败：未能切换承载内核，节点仍由原内核承载" \
++                "Apply failed: the node could not be moved and stays on its previous core")"
 +            return 1
-@@ -8981,0 +9134,2 @@
+@@ -8981,0 +9172,2 @@
 +        open_node_firewall_ports "$proto_type"
 +    elif [[ "$(node_core_of "$proto_type" "$HY2_CORE")" == "singbox" ]]; then
-@@ -8991,0 +9146,3 @@
+@@ -8991,0 +9184,3 @@
 +        if [[ "$proto_type" == "hysteria2" ]]; then
 +            hy2_hop_sync || return 1
 +        fi
-@@ -9692,0 +9850,38 @@
+@@ -9692,0 +9888,55 @@
 +# 某个内核能否承载"当前正在配置的" Hysteria2 节点（读取全局的 HY2_DOMAIN /
 +# HY2_HOP_PORTS）。sing-box 没有限制；Xray 有三条：版本够新、不能用 ACME（Xray 不会
 +# 自己签证书）、OpenRC 上不能配端口跳跃（Xray 的 OpenRC 脚本没有重下发规则的钩子）。
 +# Usage: hy2_core_allowed xray|singbox
 +hy2_core_allowed() {
 +    [[ "${1:-}" == "xray" ]] || return 0
-+    if ! xray_supports hysteria2; then
++    # Xray 尚未安装时无从判断版本：安装会取当前版本，装好后由 hy2_apply_core 再核对一次。
++    if [[ -x "$XRAY_BIN" ]] && ! xray_supports hysteria2; then
 +        log_error "$(t2 "由 Xray 承载 Hysteria2 需要 Xray v26.3.27 或更新，请先执行 xray-update" \
 +            "Hosting Hysteria2 on Xray needs Xray v26.3.27 or newer; run xray-update first")"
 +        return 1
@@ -304,6 +352,22 @@
 +    return 0
 +}
 +
++# 编辑菜单里设置端口跳跃范围（空串表示关闭）。承载内核不支持跳跃时（OpenRC 上的
++# Xray）拒绝并保留原值，与安装和切换内核时的限制一致。
++# Usage: hy2_edit_hop_range RANGE|auto|""
++hy2_edit_hop_range() {
++    local old="${HY2_HOP_PORTS:-}"
++    if [[ -z "${1:-}" ]]; then
++        HY2_HOP_PORTS=""
++        return 0
++    fi
++    apply_hy2_hop_range "$1" || return 1
++    if ! hy2_core_allowed "${HY2_CORE:-singbox}"; then
++        HY2_HOP_PORTS="$old"
++        return 1
++    fi
++}
++
 +# 读取 hy2core=xray|singbox，写入 HY2_CORE（sing-box 以空串表示，即默认值）。
 +# 只看环境变量、不提问：两个后端对客户端完全等价，这不是一个值得每次安装都问的问题。
 +resolve_hy2_core() {
@@ -318,14 +382,14 @@
 +    esac
 +}
 +
-@@ -9837,0 +10033,3 @@
+@@ -9837,0 +10088,3 @@
 +
 +    # 选项定下来之后再核对后端：ACME 与（OpenRC 上的）端口跳跃只有 sing-box 支持。
 +    hy2_core_allowed "${HY2_CORE:-singbox}" || return 1
-@@ -12536 +12734 @@
+@@ -12536 +12789 @@
 -# node.<节点名>.<sni|port443|split|vlessenc|hy2obfs|ss>。
 +# node.<节点名>.<sni|port443|shortid|split|vlessenc|hy2obfs|ss>。
-@@ -12691,0 +12890,10 @@
+@@ -12691,0 +12945,10 @@
 +                local short_id
 +                short_id=$(safe_read_config_value "$file" "SHORT_ID")
 +                if [[ -n "$short_id" ]] && (( ${#short_id} < 16 )); then
@@ -336,13 +400,13 @@
 +                        "$(t2 "新 shortId 随机生成。客户端需要重新导入这个节点的链接。" \
 +                            "The new short ID is random. Clients must re-import this node's link.")"
 +                fi
-@@ -12904,0 +13113,5 @@
+@@ -12904,0 +13168,5 @@
 +        shortid)
 +            SHORT_ID=$(openssl rand -hex 8) || return 1
 +            # 已拆分凭据的 both 节点，XHTTP 那一个同样换成满长度。
 +            [[ -n "$XHTTP_SHORT_ID" ]] && (( ${#XHTTP_SHORT_ID} < 16 )) && XHTTP_SHORT_ID=$(openssl rand -hex 8)
 +            ;;
-@@ -13577,0 +13791,9 @@
+@@ -13577,0 +13846,9 @@
 +    echo "  hy2obfs=true  Salamander obfuscation with a random password (or hy2obfs=<password>)"
 +    echo "  hy2hop=auto   Port hopping over a random 200-port UDP range (or hy2hop=START-END)"
 +    echo "  hy2domain=xxx Obtain an ACME certificate for this domain (hy2email=xxx optional)"

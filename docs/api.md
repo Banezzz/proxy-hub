@@ -326,8 +326,12 @@ Xray release 路径不要求 `pgrep`。
 `streamSettings.finalmask.udp[{type: salamander}]`。监听地址与 `sockopt.v6only` 跟随
 网络栈设置。对客户端而言它与 sing-box 承载的节点等价，**分享链接不随内核改变**。
 限制：需要 Xray ≥ v26.3.27，否则配置生成失败；不支持 `HY2_DOMAIN`（ACME）；OpenRC
-上不支持 `HY2_HOP_PORTS`。这些组合在安装与编辑时被拒绝。上表"内核"一列对这类节点
-读作 Xray，transport 与防火墙规则不变。
+上不支持 `HY2_HOP_PORTS`。这些组合在安装、切换内核与编辑跳跃范围时被拒绝。上表"内核"
+一列对这类节点读作 Xray，transport 与防火墙规则不变。
+
+编辑里切换承载内核（`hy2_switch_core`）成功时，节点只由新内核监听该 UDP 端口；失败时
+返回非零，节点文件的 `HY2_CORE` 恢复为切换前的值，节点继续由原内核承载。同一次编辑里
+切换两次等于没有切换。
 
 Hysteria2 的证书与链接：
 

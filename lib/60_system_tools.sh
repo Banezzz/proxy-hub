@@ -247,7 +247,8 @@ apply_hy2_acme_domain() {
 # Usage: hy2_core_allowed xray|singbox
 hy2_core_allowed() {
     [[ "${1:-}" == "xray" ]] || return 0
-    if ! xray_supports hysteria2; then
+    # Xray 尚未安装时无从判断版本：安装会取当前版本，装好后由 hy2_apply_core 再核对一次。
+    if [[ -x "$XRAY_BIN" ]] && ! xray_supports hysteria2; then
         log_error "$(t2 "由 Xray 承载 Hysteria2 需要 Xray v26.3.27 或更新，请先执行 xray-update" \
             "Hosting Hysteria2 on Xray needs Xray v26.3.27 or newer; run xray-update first")"
         return 1
@@ -263,6 +264,22 @@ hy2_core_allowed() {
         return 1
     fi
     return 0
+}
+
+# 编辑菜单里设置端口跳跃范围（空串表示关闭）。承载内核不支持跳跃时（OpenRC 上的
+# Xray）拒绝并保留原值，与安装和切换内核时的限制一致。
+# Usage: hy2_edit_hop_range RANGE|auto|""
+hy2_edit_hop_range() {
+    local old="${HY2_HOP_PORTS:-}"
+    if [[ -z "${1:-}" ]]; then
+        HY2_HOP_PORTS=""
+        return 0
+    fi
+    apply_hy2_hop_range "$1" || return 1
+    if ! hy2_core_allowed "${HY2_CORE:-singbox}"; then
+        HY2_HOP_PORTS="$old"
+        return 1
+    fi
 }
 
 # 读取 hy2core=xray|singbox，写入 HY2_CORE（sing-box 以空串表示，即默认值）。

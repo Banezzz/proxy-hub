@@ -266,8 +266,15 @@ Hysteria2 默认由 sing-box 承载，也可以由 Xray 的原生入站承载（
   证书仍放在 `SINGBOX_CERT_DIR`，与由谁读取无关。
 - **Xray 做不到的组合直接拒绝。** ACME（Xray 不签证书）、OpenRC 上的端口跳跃
   （Xray 的 OpenRC 脚本由 managed marker 逻辑管理，没有重下发 NAT 规则的钩子）、
-  低于 v26.3.27 的 Xray。`hy2_core_allowed` 在安装选项确定后与编辑切换时各检查一次，
-  渲染阶段对版本再把一次关。
+  低于 v26.3.27 的 Xray。`hy2_core_allowed` 在安装选项确定后、编辑切换时与编辑里设置
+  跳跃范围时（`hy2_edit_hop_range`）各检查一次，渲染阶段对版本再把一次关。Xray 尚未
+  安装时不判断版本，切换在应用时先安装、再核对。
+- **切换内核先放端口、再起新内核。** 同一个 UDP 端口不能被两个内核同时监听。
+  `hy2_apply_core` 切到 Xray 时先 `singbox_sync`（节点已不归 sing-box，最后一个节点
+  移走时它被停掉），再 `cmd_regenerate` 重启 Xray；切回 sing-box 时 `cmd_regenerate`
+  本来就先重建 Xray、后同步 sing-box。`hy2_switch_core` 失败时把节点文件退回原内核并
+  尽力重新应用：恢复不经过刚失败的那个内核，例如 Xray 起不来时直接由 sing-box 接回
+  节点，保证"文件写着哪个内核"与"哪个内核在服务"一致。
 - **入站形状来自实测而非文档。** Xray 文档示例用 `"method": "hysteria"` 选择传输，
   实际必须是 `"network": "hysteria"`——前者会被忽略，而 `xray -test` 照样通过。
 

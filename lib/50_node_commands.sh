@@ -652,6 +652,48 @@ load_node_for_edit() {
     decrypt_node_secrets
 }
 
+# 把 Hysteria2 节点按当前 HY2_CORE 落到对应内核上（节点文件已由 save_env 写好）。
+# 同一个 UDP 端口不能被两个内核同时监听，所以顺序是"旧内核先放下端口，新内核再
+# 启动"：切到 Xray 时先同步 sing-box（节点已不归它；没有别的 sing-box 节点时它会被
+# 停掉），再由 cmd_regenerate 重建并重启 Xray；切回 sing-box 时 cmd_regenerate 本身
+# 就是先重建 Xray、后同步 sing-box。
+hy2_apply_core() {
+    if [[ "${HY2_CORE:-}" == "xray" ]]; then
+        install_xray || return 1
+        hy2_core_allowed xray || return 1
+        singbox_sync || return 1
+    fi
+    cmd_regenerate
+}
+
+# 切换承载内核；失败时把节点退回原内核并重新应用，保证节点文件与实际运行的内核
+# 一致，节点继续由原内核提供服务。恢复是尽力而为的：失败的往往正是其中一个内核，
+# 它的故障不能妨碍另一个内核重新接回本节点。cmd_regenerate 在 Xray 起不来时已把
+# Xray 配置恢复为不含本节点的备份，不会占着这个端口。
+# Usage: hy2_switch_core OLD_CORE   （HY2_CORE 已是新值，节点文件已保存）
+hy2_switch_core() {
+    local old_core="$1" restored=0
+    hy2_apply_core && return 0
+    log_error "$(t2 "切换承载内核失败，正在恢复到原内核" "Switching cores failed; restoring the previous core")"
+    HY2_CORE="$old_core"
+    save_env
+    if [[ "$old_core" == "xray" ]]; then
+        # 先让 sing-box 放下端口；它若起不来，端口本来也没被占着。
+        singbox_sync || true
+        cmd_regenerate && restored=1
+    else
+        cmd_regenerate && restored=1
+        (( restored )) || { singbox_sync && restored=1; }
+    fi
+    if (( restored )); then
+        log_info "$(t2 "节点已由原内核继续承载" "The node is served by its previous core again")"
+    else
+        log_error "$(t2 "恢复原内核也失败了，请检查服务状态后执行 regen" \
+            "Restoring the previous core also failed; check the services, then run regen")"
+    fi
+    return 1
+}
+
 cmd_edit() {
     select_node || return 1
     load_node_for_edit || return 1
@@ -659,7 +701,8 @@ cmd_edit() {
     local proto_type="${PROTOCOL_TYPE:-vision}"
     local changed=false
     local sni_changed=false
-    local core_changed=false
+    # 与进入编辑时的内核比较，而不是记"切换过"：连按两次 6 等于没有切换。
+    local hy2_core_before="${HY2_CORE:-}"
 
     while true; do
         {
@@ -827,10 +870,7 @@ cmd_edit() {
                 local new_hop
                 echo -n "  $(t2 "UDP 范围（如 20000-20100，留空关闭）" "UDP range (e.g. 20000-20100, empty to disable)"): " >/dev/tty
                 read -r new_hop </dev/tty
-                if [[ -z "$new_hop" ]]; then
-                    HY2_HOP_PORTS=""
-                    changed=true
-                elif apply_hy2_hop_range "$new_hop"; then
+                if hy2_edit_hop_range "$new_hop"; then
                     changed=true
                 fi ;;
 
@@ -839,9 +879,10 @@ cmd_edit() {
                 [[ "$HY2_CORE" == "xray" ]] && target_core="singbox"
                 if hy2_core_allowed "$target_core"; then
                     [[ "$target_core" == "xray" ]] && HY2_CORE="xray" || HY2_CORE=""
-                    core_changed=true
                     changed=true
                     log_info "$(t2 "应用后将由 $target_core 承载" "Will be hosted by $target_core once applied")"
+                    [[ "$target_core" == "xray" && ! -x "$XRAY_BIN" ]] && \
+                        log_info "$(t2 "Xray 尚未安装，应用时会先安装" "Xray is not installed yet; it will be installed when applying")"
                 fi ;;
 
             # ---- AnyTLS padding ----
@@ -871,13 +912,10 @@ cmd_edit() {
     fi
 
     # 重新生成对应内核配置并重启
-    if $core_changed; then
-        # 节点换了内核：两个内核的配置都要重建，新内核可能还没装。
-        if [[ "$HY2_CORE" == "xray" ]]; then
-            install_xray || return 1
-        fi
-        if ! cmd_regenerate; then
-            log_error "$(t2 "应用失败：切换内核后配置未能生效" "Apply failed: the configuration did not come up after switching cores")"
+    if [[ "$proto_type" == "hysteria2" && "${HY2_CORE:-}" != "$hy2_core_before" ]]; then
+        if ! hy2_switch_core "$hy2_core_before"; then
+            log_error "$(t2 "应用失败：未能切换承载内核，节点仍由原内核承载" \
+                "Apply failed: the node could not be moved and stays on its previous core")"
             return 1
         fi
         open_node_firewall_ports "$proto_type"

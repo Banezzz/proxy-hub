@@ -2373,6 +2373,217 @@ assert_eq "hx_hysteria2" "$(jq -r '[.inbounds[].tag] | join(" ")' "$XRAY_CONF")"
     "the Xray config is rebuilt without the failed node"
 SCENARIO
 
+# Switching a Hysteria2 node between cores in the edit menu.  The fake services
+# model the one constraint that matters: two cores cannot listen on the same UDP
+# port, so a core whose config claims a port the other running core holds fails
+# to start, as the real binaries do.  The switch must free the port first, and a
+# failed switch must leave the node on its previous core, file and services alike.
+run_scenario hysteria2-core-switch <<'SCENARIO'
+load_modules
+set_fake_xray() {
+    printf '#!/bin/sh\ncase "$1" in\n  version) echo "Xray %s (Xray, Penetrates Everything.) abc" ;;\n  help) printf "\\tmldsa65  x\\n" ;;\nesac\nexit 0\n' "$1" >/srv/bin/xray-hy
+    chmod 755 /srv/bin/xray-hy
+    XRAY_BIN=/srv/bin/xray-hy
+    XRAY_CAPS=""
+}
+set_fake_xray 26.11.9
+printf '#!/bin/sh\ncase "$1" in\n  version) echo "sing-box version 1.14.4" ;;\nesac\nexit 0\n' >/srv/bin/sing-box
+chmod 755 /srv/bin/sing-box
+SINGBOX_BIN=/srv/bin/sing-box
+HY2_HOP_HELPER=/srv/state/libexec/proxy-hub-hy2-hop
+HY2_HOP_DROPIN=/srv/state/systemd/sing-box.service.d/20-proxy-hub-hy2-hop.conf
+HY2_HOP_DROPIN_XRAY=/srv/state/systemd/xray.service.d/20-proxy-hub-hy2-hop.conf
+
+record() { printf '%s\n' "$*" >>/srv/switch.calls; }
+install_xray() { record install-xray; }
+install_singbox() { record install-singbox; }
+service_enable() { :; }
+service_disable() { :; }
+sleep() { :; }
+systemctl() { :; }
+show_proxy_service_failure_logs() { :; }
+
+xray_udp_ports() { [[ -f "$XRAY_CONF" ]] && jq -r '.inbounds[] | select(.protocol == "hysteria") | .port' "$XRAY_CONF"; true; }
+singbox_udp_ports() { [[ -f "$SINGBOX_CONF" ]] && jq -r '.inbounds[] | select(.type == "hysteria2") | .listen_port' "$SINGBOX_CONF"; true; }
+ports_clash() {
+    local mine="$1" theirs="$2" p
+    for p in $mine; do
+        [[ " $(tr '\n' ' ' <<<"$theirs") " == *" $p "* ]] && return 0
+    done
+    return 1
+}
+XRAY_FAIL=no
+SINGBOX_FAIL=no
+service_stop() { record "stop:$1"; rm -f -- "/srv/state/run.$1"; }
+service_restart() {
+    record "restart:$1"
+    rm -f -- "/srv/state/run.$1"
+    if [[ "$1" == xray ]]; then
+        [[ "$XRAY_FAIL" == yes ]] && return 1
+        if [[ -e /srv/state/run.sing-box ]] && ports_clash "$(xray_udp_ports)" "$(singbox_udp_ports)"; then
+            record "bind-conflict:xray"
+            return 1
+        fi
+    else
+        [[ "$SINGBOX_FAIL" == yes ]] && return 1
+        if [[ -e /srv/state/run.xray ]] && ports_clash "$(singbox_udp_ports)" "$(xray_udp_ports)"; then
+            record "bind-conflict:$1"
+            return 1
+        fi
+    fi
+    touch "/srv/state/run.$1"
+}
+service_is_active() { [[ -e "/srv/state/run.$1" ]]; }
+running() { local s=""; [[ -e /srv/state/run.xray ]] && s+="xray "; [[ -e /srv/state/run.sing-box ]] && s+="sing-box"; printf '%s' "${s% }"; }
+
+# One VLESS node keeps Xray busy throughout; the Hysteria2 node starts on sing-box.
+write_node vl vision
+write_node hy hysteria2
+sed -i 's/^PORT=1443$/PORT=5443/' "$NODES_DIR/hy.env"
+gen_selfsigned_cert hy www.bing.com >/dev/null 2>&1 || fail_case "certificate generation failed"
+cmd_regenerate >/srv/switch.out 2>&1 || { cat /srv/switch.out >&2; fail_case "initial apply failed"; }
+assert_eq "xray sing-box" "$(running)" "both cores run initially"
+assert_eq "5443" "$(singbox_udp_ports)" "sing-box hosts the Hysteria2 port"
+
+# The ordering the edit path used before: rebuild everything with Xray first.
+# Under the port constraint it cannot work, which is what this scenario guards.
+CURRENT_NODE_NAME=hy
+load_node_for_edit || fail_case "loading the node failed"
+HY2_CORE=xray
+save_env
+: >/srv/switch.calls
+rc=0
+cmd_regenerate >/srv/switch.out 2>&1 || rc=$?
+assert_eq "1" "$rc" "restarting Xray first must hit the port sing-box still holds"
+assert_contains "$(cat /srv/switch.calls)" "bind-conflict:xray" "the failure is the UDP port clash"
+HY2_CORE=""
+save_env
+cmd_regenerate >/srv/switch.out 2>&1 || { cat /srv/switch.out >&2; fail_case "restoring the initial state failed"; }
+
+# sing-box -> Xray.
+load_node_for_edit || fail_case "loading the node failed"
+HY2_CORE=xray
+save_env
+: >/srv/switch.calls
+hy2_switch_core "" >/srv/switch.out 2>&1 || { cat /srv/switch.out >&2; fail_case "switching to Xray failed"; }
+assert_eq "xray" "$(running)" "sing-box stops once its last node has moved"
+assert_eq "5443" "$(xray_udp_ports)" "Xray hosts the Hysteria2 port"
+[[ ! -e "$SINGBOX_CONF" ]] || fail_case "the sing-box config must be removed with its last node"
+assert_eq "xray" "$(safe_read_config_value "$NODES_DIR/hy.env" HY2_CORE)" "the node records Xray"
+assert_not_contains "$(cat /srv/switch.calls)" "bind-conflict" "the port is freed before Xray starts"
+
+# Xray -> sing-box.
+load_node_for_edit || fail_case "loading the node failed"
+HY2_CORE=""
+save_env
+: >/srv/switch.calls
+hy2_switch_core xray >/srv/switch.out 2>&1 || { cat /srv/switch.out >&2; fail_case "switching back to sing-box failed"; }
+assert_eq "xray sing-box" "$(running)" "sing-box hosts the node again and Xray keeps the VLESS node"
+assert_eq "5443" "$(singbox_udp_ports)" "sing-box hosts the Hysteria2 port again"
+assert_eq "" "$(xray_udp_ports)" "Xray no longer listens on the Hysteria2 port"
+assert_not_contains "$(cat /srv/switch.calls)" "bind-conflict" "the reverse switch needs no special ordering"
+
+# A switch that cannot start on Xray leaves the node on sing-box, still served.
+load_node_for_edit || fail_case "loading the node failed"
+HY2_CORE=xray
+save_env
+XRAY_FAIL=yes
+rc=0
+hy2_switch_core "" >/srv/switch.out 2>&1 || rc=$?
+XRAY_FAIL=no
+assert_eq "1" "$rc" "a failed switch must be reported"
+assert_contains "$(cat /srv/switch.out)" "restoring the previous core" "the rollback must be announced"
+assert_eq "" "$(safe_read_config_value "$NODES_DIR/hy.env" HY2_CORE)" "the node file must return to sing-box"
+assert_eq "5443" "$(singbox_udp_ports)" "sing-box must host the node again after the rollback"
+[[ -e /srv/state/run.sing-box ]] || fail_case "sing-box must be running after the rollback"
+assert_eq "" "$(xray_udp_ports)" "the Xray config must not keep the node after the rollback"
+assert_contains "$(cat /srv/switch.out)" "served by its previous core again" "a successful rollback is reported"
+
+# The reverse: the node sits on Xray and sing-box cannot start.  The rollback must
+# put it back on Xray even though sing-box stays broken.
+load_node_for_edit || fail_case "loading the node failed"
+HY2_CORE=xray
+save_env
+hy2_switch_core "" >/srv/switch.out 2>&1 || { cat /srv/switch.out >&2; fail_case "switching to Xray failed"; }
+load_node_for_edit || fail_case "loading the node failed"
+HY2_CORE=""
+save_env
+SINGBOX_FAIL=yes
+rc=0
+hy2_switch_core xray >/srv/switch.out 2>&1 || rc=$?
+SINGBOX_FAIL=no
+assert_eq "1" "$rc" "a switch onto a broken sing-box must be reported"
+assert_eq "xray" "$(safe_read_config_value "$NODES_DIR/hy.env" HY2_CORE)" "the node file must return to Xray"
+assert_eq "5443" "$(xray_udp_ports)" "Xray must host the node again"
+[[ -e /srv/state/run.xray ]] || fail_case "Xray must be running after the rollback"
+load_node_for_edit || fail_case "loading the node failed"
+HY2_CORE=""
+save_env
+hy2_switch_core xray >/srv/switch.out 2>&1 || { cat /srv/switch.out >&2; fail_case "moving back to sing-box failed"; }
+assert_eq "xray sing-box" "$(running)" "both cores run again once sing-box works"
+
+# Only the Hysteria2 node on the host, and Xray not installed yet: the switch is
+# offered, the install happens on apply, and the version is checked once Xray exists.
+rm -f -- "$NODES_DIR/vl.env"
+cmd_regenerate >/srv/switch.out 2>&1 || { cat /srv/switch.out >&2; fail_case "re-applying without the VLESS node failed"; }
+assert_eq "sing-box" "$(running)" "only sing-box runs on a Hysteria2-only host"
+XRAY_BIN=/srv/absent-xray
+XRAY_CAPS=""
+hy2_core_allowed xray 2>/srv/switch.err || fail_case "a missing Xray must not be reported as too old: $(cat /srv/switch.err)"
+install_xray() { record install-xray; set_fake_xray 26.11.9; }
+load_node_for_edit || fail_case "loading the node failed"
+HY2_CORE=xray
+save_env
+: >/srv/switch.calls
+hy2_switch_core "" >/srv/switch.out 2>&1 || { cat /srv/switch.out >&2; fail_case "switching to a freshly installed Xray failed"; }
+assert_contains "$(cat /srv/switch.calls)" "install-xray" "Xray is installed when the switch is applied"
+assert_eq "xray" "$(running)" "the node runs on the newly installed Xray"
+
+# The installed Xray turns out too old: refused after install, node back on sing-box.
+load_node_for_edit || fail_case "loading the node failed"
+HY2_CORE=""
+save_env
+hy2_switch_core xray >/srv/switch.out 2>&1 || { cat /srv/switch.out >&2; fail_case "moving back to sing-box failed"; }
+XRAY_BIN=/srv/absent-xray
+XRAY_CAPS=""
+install_xray() { record install-xray; set_fake_xray 26.2.6; }
+load_node_for_edit || fail_case "loading the node failed"
+HY2_CORE=xray
+save_env
+rc=0
+hy2_switch_core "" >/srv/switch.out 2>&1 || rc=$?
+assert_eq "1" "$rc" "an Xray without the Hysteria2 inbound must be refused"
+assert_contains "$(cat /srv/switch.out)" "v26.3.27 or newer" "the reason must be the Xray version"
+assert_eq "" "$(safe_read_config_value "$NODES_DIR/hy.env" HY2_CORE)" "the node stays on sing-box"
+assert_eq "sing-box" "$(running)" "sing-box keeps serving the node"
+
+# Port hopping set from the edit menu follows the same rule as install and switch:
+# refused for an Xray-hosted node on OpenRC, allowed everywhere else.
+set_fake_xray 26.11.9
+printf '#!/bin/sh\nexit 0\n' >/srv/bin/iptables
+chmod 755 /srv/bin/iptables
+PATH="/srv/bin:$PATH"
+HY2_HOP_PORTS=""
+HY2_CORE=xray
+INIT_SYSTEM=openrc
+rc=0
+hy2_edit_hop_range 41000-41050 2>/srv/switch.err || rc=$?
+assert_eq "1/" "$rc/$HY2_HOP_PORTS" "OpenRC must refuse hopping for an Xray-hosted node and keep the old value"
+assert_contains "$(cat /srv/switch.err)" "only supported when sing-box hosts" "the refusal names the reason"
+HY2_HOP_PORTS=30000-30010
+assert_fails "a refused change keeps the previous range" hy2_edit_hop_range 41000-41050
+assert_eq "30000-30010" "$HY2_HOP_PORTS" "the previous range is kept"
+hy2_edit_hop_range "" || fail_case "turning hopping off is always allowed"
+assert_eq "" "$HY2_HOP_PORTS" "an empty answer disables hopping"
+INIT_SYSTEM=systemd
+hy2_edit_hop_range 41000-41050 || fail_case "systemd hosts may hop on Xray"
+assert_eq "41000-41050" "$HY2_HOP_PORTS" "the range is applied under systemd"
+HY2_CORE=""
+INIT_SYSTEM=openrc
+HY2_HOP_PORTS=""
+hy2_edit_hop_range 41000-41050 || fail_case "sing-box hosts may hop on OpenRC"
+SCENARIO
+
 # Real interop on loopback: the configs the builders render are started with
 # the real cores and a real sing-box client connects to them.  A case passes
 # when the server logs the proxied request.  Runs only when both real cores

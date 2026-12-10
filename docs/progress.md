@@ -32,6 +32,14 @@ pty 下驱动 `select_best_sni`、让全部测速失败，断言进入菜单并�
 - **升级向导新增 `node.<name>.shortid`**（可选、会改链接、默认不勾选），说明里写明
   收益有限。
 - `help` 补上协议刷新时新增却没有列出的 Hysteria2 / REALITY / VLESS 安装参数。
+- **合并前的审查修复（2026-12-10）**：
+  - 从 sing-box 切到 Xray 原先必然失败：`cmd_regenerate` 先用新配置重启 Xray，而
+    sing-box 仍占着同一个 UDP 端口；节点文件此时已写成 `HY2_CORE=xray`，每次重试都
+    失败。现在由 `hy2_apply_core` 先让 sing-box 放下端口；失败时 `hy2_switch_core`
+    把节点退回原内核，即使失败的那个内核起不来也能恢复。
+  - 编辑菜单设置端口跳跃范围时补上 OpenRC + Xray 的拒绝，与安装、切换一致
+    （`hy2_edit_hop_range`），此前可绕过，重启后规则丢失。
+  - 未安装 Xray 时切换不再误报"Xray 版本过低"；改为应用时安装、装好后核对版本。
 
 影响范围：Hysteria2 的安装、编辑、回滚、两个内核的配置渲染与节点计数、端口跳跃
 drop-in；升级扫描与执行；`help`。节点 env 新增可选字段 `HY2_CORE`。
@@ -51,9 +59,15 @@ Salamander、缺混淆、错误混淆密码）加 1 个无入站对照，共 13 
 是 sing-box 后端 Salamander 选项的首次端到端证据。`xray -test` 不能替代这一步：实测
 它接受了传输键写错的 Hysteria2 入站，也接受了没有 TLS 的版本。
 
-未验证：Xray 承载的 Hysteria2 在 IPv6 上的行为（验证环境没有 IPv6），以及"编辑节点
-→ 切换承载内核"的交互路径（读取终端，无自动化测试；它调用的校验、渲染与重建各自
-有测试），前者见 `docs/audits.md`。`tests/test_loader.sh` 与
+审查修复的验证：`hysteria2-core-switch` 场景用模拟服务建模"两个内核不能监听同一个
+UDP 端口"，覆盖双向切换、Xray 或 sing-box 起不来时的恢复、Xray 未安装与版本过低、
+OpenRC 上的跳跃范围；原来的"先重启 Xray"顺序在该模型下失败，四处修复逐一撤掉时场景
+都会失败。
+
+未验证：Xray 承载的 Hysteria2 在 IPv6 上的行为（验证环境没有 IPv6），以及切换内核在
+真实 Xray / sing-box 上的端口释放（审查环境无法运行真实内核，端口冲突由模拟服务
+建模），前者见 `docs/audits.md`。菜单的读终端部分本身没有自动化测试，它调用的
+`hy2_switch_core` 与 `hy2_edit_hop_range` 有。`tests/test_loader.sh` 与
 `tests/test_xray_transaction.sh` 在该环境中仍各有一个与本轮无关、改动前就存在的失败
 用例。
 
