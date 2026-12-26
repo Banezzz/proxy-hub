@@ -469,6 +469,7 @@ safe_load_node_config() {
     SS_METHOD=$(safe_read_config_value "$file" "SS_METHOD")
     SS_PASSWORD=$(safe_read_config_value "$file" "SS_PASSWORD")
     ANYTLS_PASSWORD=$(safe_read_config_value "$file" "ANYTLS_PASSWORD")
+    ANYTLS_PADDING_B64=$(safe_read_config_value "$file" "ANYTLS_PADDING_B64")
     HY2_PASSWORD=$(safe_read_config_value "$file" "HY2_PASSWORD")
     HY2_OBFS_PASSWORD=$(safe_read_config_value "$file" "HY2_OBFS_PASSWORD")
     HY2_HOP_PORTS=$(safe_read_config_value "$file" "HY2_HOP_PORTS")
@@ -14088,7 +14089,7 @@ case "${1:-}" in
 esac
 # proxy-hub-bundle-manifest-v1
 # header-bytes=536 header-sha256=3df1cad78a529b3a24d9a027c1dd8ca2941af51a0933a381cc6cefb6b0453533
-# body-bytes=588000 body-sha256=6f31cf56b3492cdcd51320acc23ccdcad4ccf8e910a13bc3c82f2deb5ce032f3
-# build-id=6f31cf56b3492cdcd51320acc23ccdcad4ccf8e910a13bc3c82f2deb5ce032f3
+# body-bytes=588078 body-sha256=68dbdc8259a0aa6c2646e4791a74dc21afcf783ee2fff95d3896d3ef777ee8a8
+# build-id=68dbdc8259a0aa6c2646e4791a74dc21afcf783ee2fff95d3896d3ef777ee8a8
 # module-count=11
 # proxy-hub-bundle-end-v1

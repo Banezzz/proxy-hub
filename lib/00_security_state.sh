@@ -453,6 +453,7 @@ safe_load_node_config() {
     SS_METHOD=$(safe_read_config_value "$file" "SS_METHOD")
     SS_PASSWORD=$(safe_read_config_value "$file" "SS_PASSWORD")
     ANYTLS_PASSWORD=$(safe_read_config_value "$file" "ANYTLS_PASSWORD")
+    ANYTLS_PADDING_B64=$(safe_read_config_value "$file" "ANYTLS_PADDING_B64")
     HY2_PASSWORD=$(safe_read_config_value "$file" "HY2_PASSWORD")
     HY2_OBFS_PASSWORD=$(safe_read_config_value "$file" "HY2_OBFS_PASSWORD")
     HY2_HOP_PORTS=$(safe_read_config_value "$file" "HY2_HOP_PORTS")

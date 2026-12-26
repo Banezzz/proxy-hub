@@ -93,4 +93,18 @@ printf 'BAD_VAL=foo;bar\n' >>"$NODES_DIR/hy2_tilde.env"
 assert_eq "" "$(safe_read_config_value "$NODES_DIR/hy2_tilde.env" "BAD_VAL")" "semicolon remains rejected"
 SCENARIO
 
+run_scenario safe-load-anytls-padding <<'SCENARIO'
+load_modules
+cat >"$NODES_DIR/anytls_pad.env" <<'EOF'
+NODE_NAME=anytls_pad
+PROTOCOL_TYPE=anytls
+PORT=9443
+SNI=example.com
+ANYTLS_PASSWORD=anytls_secret_123
+ANYTLS_PADDING_B64=c3RvcD04CjA9MzAtMzAK
+EOF
+safe_load_node_config "$NODES_DIR/anytls_pad.env"
+assert_eq "c3RvcD04CjA9MzAtMzAK" "$ANYTLS_PADDING_B64" "safe_load_node_config loads ANYTLS_PADDING_B64"
+SCENARIO
+
 echo "All audit-fix contract tests passed."
