@@ -42,16 +42,16 @@ load_modules() {
     trap - EXIT INT TERM HUP
     NODES_DIR=/srv/nodes
     XRAY_CONF=/srv/xray/config.json
+    SINGBOX_DIR=/srv/singbox
     SINGBOX_CONF=/srv/singbox/config.json
+    SINGBOX_CERT_DIR=/srv/singbox/certs
     NETSTACK_FILE=/srv/state/netstack
     ENCRYPTION_KEY_FILE=/srv/root/.reality_vision_key
     CACHE_FILE=/srv/root/.sni_latency_cache
     UPGRADE_STATE_FILE=/srv/root/.proxy_hub_upgrade
-    HY2_CERT_DIR=/srv/state/hy2_certs
-    ANYTLS_CERT_DIR=/srv/state/anytls_certs
     PROXY_HUB_STATE_DIR=/srv/state/proxy-hub
     PROXY_HUB_STATE_CONFIG_DIR=/srv/state/etc-proxy-hub
-    mkdir -p -- "$NODES_DIR" "$(dirname "$XRAY_CONF")" "$(dirname "$SINGBOX_CONF")" "$HY2_CERT_DIR" "$ANYTLS_CERT_DIR"
+    mkdir -p -- "$NODES_DIR" "$(dirname "$XRAY_CONF")" "$SINGBOX_DIR" "$SINGBOX_CERT_DIR"
 }
 HEADER
         cat
@@ -131,6 +131,82 @@ if grep -Fq -- "$key_val" /srv/openssl.argv.log; then
     fail "raw encryption key leaked into openssl argv"
 fi
 assert_contains "$(cat /srv/openssl.argv.log)" "file:$ENCRYPTION_KEY_FILE" "openssl receives key via file: source"
+SCENARIO
+
+run_scenario atomic-config-validation <<'SCENARIO'
+load_modules
+
+# Seed known-good live configs.
+printf '{"live":"xray-good"}\n' >"$XRAY_CONF"
+printf '{"live":"singbox-good"}\n' >"$SINGBOX_CONF"
+
+# Fake xray supporting `run -test -config` and rejecting when FAKE_XRAY_FAIL=1.
+cat >/srv/bin/fake-xray <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> /srv/xray-validate.log
+if [[ "$1" == "run" && "$2" == "-test" && "$3" == "-config" ]]; then
+    [[ "${FAKE_XRAY_FAIL:-0}" == "1" ]] && { echo "bad xray config" >&2; exit 1; }
+    exit 0
+fi
+if [[ "$1" == "help" ]]; then
+    exit 0
+fi
+exit 1
+EOF
+chmod 755 /srv/bin/fake-xray
+XRAY_BIN=/srv/bin/fake-xray
+
+cat >/srv/bin/fake-singbox <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> /srv/singbox-validate.log
+if [[ "$1" == "check" && "$2" == "-c" ]]; then
+    [[ "${FAKE_SB_FAIL:-0}" == "1" ]] && { echo "bad singbox config" >&2; exit 1; }
+    exit 0
+fi
+exit 0
+EOF
+chmod 755 /srv/bin/fake-singbox
+SINGBOX_BIN=/srv/bin/fake-singbox
+
+cat >"$NODES_DIR/v1.env" <<'EOF'
+NODE_NAME=v1
+PROTOCOL_TYPE=vision
+PORT=443
+UUID=11111111-1111-1111-1111-111111111111
+SNI=www.microsoft.com
+PRIVATE_KEY=privkey123
+PUBLIC_KEY=pubkey123
+SHORT_ID=abcd1234
+EOF
+
+cat >"$NODES_DIR/at1.env" <<'EOF'
+NODE_NAME=at1
+PROTOCOL_TYPE=anytls
+PORT=8443
+SNI=example.com
+ANYTLS_PASSWORD=anytls_secret
+EOF
+printf 'cert' >"$SINGBOX_CERT_DIR/at1.crt"
+printf 'key' >"$SINGBOX_CERT_DIR/at1.key"
+
+# Validation failure must not overwrite live XRAY_CONF or SINGBOX_CONF.
+if FAKE_XRAY_FAIL=1 write_config; then
+    fail "write_config should fail when xray validation fails"
+fi
+assert_eq '{"live":"xray-good"}' "$(cat "$XRAY_CONF")" "live XRAY_CONF preserved on validation failure"
+
+if FAKE_SB_FAIL=1 write_singbox_config; then
+    fail "write_singbox_config should fail when sing-box check fails"
+fi
+assert_eq '{"live":"singbox-good"}' "$(cat "$SINGBOX_CONF")" "live SINGBOX_CONF preserved on validation failure"
+
+# Successful validation uses `xray run -test -config` and atomically replaces live configs.
+FAKE_XRAY_FAIL=0 write_config
+assert_contains "$(cat /srv/xray-validate.log)" "run -test -config" "validate_xray_config prefers run -test"
+assert_eq "443" "$(jq -r '.inbounds[0].port' "$XRAY_CONF")" "XRAY_CONF replaced atomically on success"
+
+FAKE_SB_FAIL=0 write_singbox_config
+assert_eq "8443" "$(jq -r '.inbounds[0].listen_port' "$SINGBOX_CONF")" "SINGBOX_CONF replaced atomically on success"
 SCENARIO
 
 echo "All audit-fix contract tests passed."

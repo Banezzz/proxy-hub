@@ -7103,27 +7103,29 @@ prompt_custom_sni() {
 
 # 验证 Xray 配置文件有效性
 validate_xray_config() {
-    if [[ ! -f "$XRAY_CONF" ]]; then
-        log_error "Config file not found: $XRAY_CONF"
+    local conf="${1:-$XRAY_CONF}"
+    if [[ ! -f "$conf" ]]; then
+        log_error "Config file not found: $conf"
         return 1
     fi
 
     # 检查文件不为空
-    if [[ ! -s "$XRAY_CONF" ]]; then
+    if [[ ! -s "$conf" ]]; then
         log_error "Config file is empty"
         return 1
     fi
 
     # 检查 JSON 有效性
-    if ! jq . "$XRAY_CONF" > /dev/null 2>&1; then
+    if ! jq . "$conf" > /dev/null 2>&1; then
         log_error "Config file contains invalid JSON"
         return 1
     fi
 
-    # 如果 xray 可用，使用 xray -test 验证
-    if command -v "$XRAY_BIN" &>/dev/null; then
+    # Prefer modern `xray run -test -config`, falling back to legacy `-test`.
+    if [[ -x "$XRAY_BIN" ]] || command -v "$XRAY_BIN" &>/dev/null; then
         local test_output
-        if ! test_output=$("$XRAY_BIN" -test -config "$XRAY_CONF" 2>&1); then
+        if ! test_output=$("$XRAY_BIN" run -test -config "$conf" 2>&1) && \
+           ! test_output=$("$XRAY_BIN" -test -config "$conf" 2>&1); then
             log_error "Xray config test failed: $test_output"
             return 1
         fi
@@ -7134,21 +7136,22 @@ validate_xray_config() {
 
 # 验证 sing-box 配置文件有效性
 validate_singbox_config() {
-    if [[ ! -f "$SINGBOX_CONF" ]]; then
-        log_error "sing-box config not found: $SINGBOX_CONF"
+    local conf="${1:-$SINGBOX_CONF}"
+    if [[ ! -f "$conf" ]]; then
+        log_error "sing-box config not found: $conf"
         return 1
     fi
-    if [[ ! -s "$SINGBOX_CONF" ]]; then
+    if [[ ! -s "$conf" ]]; then
         log_error "sing-box config is empty"
         return 1
     fi
-    if ! jq . "$SINGBOX_CONF" > /dev/null 2>&1; then
+    if ! jq . "$conf" > /dev/null 2>&1; then
         log_error "sing-box config contains invalid JSON"
         return 1
     fi
     if [[ -x "$SINGBOX_BIN" ]]; then
         local test_output
-        if ! test_output=$("$SINGBOX_BIN" check -c "$SINGBOX_CONF" 2>&1); then
+        if ! test_output=$("$SINGBOX_BIN" check -c "$conf" 2>&1); then
             log_error "sing-box config check failed: $test_output"
             return 1
         fi
@@ -7157,7 +7160,9 @@ validate_singbox_config() {
 }
 
 write_config() {
-    mkdir -p /usr/local/etc/xray
+    local conf_dir
+    conf_dir=$(dirname "$XRAY_CONF")
+    mkdir -p "$conf_dir"
 
     # 构建 inbounds 数组
     local inbounds_json="[]"
@@ -7433,11 +7438,24 @@ EOF
         return 1
     fi
 
-    echo "$config_json" > "$XRAY_CONF"
+    local tmp_conf
+    tmp_conf=$(mktemp "$conf_dir/.config.json.tmp.XXXXXX") || return 1
+    printf '%s\n' "$config_json" > "$tmp_conf"
+    if [[ -f "$XRAY_CONF" ]]; then
+        chmod --reference="$XRAY_CONF" "$tmp_conf" 2>/dev/null || chmod 644 "$tmp_conf"
+    else
+        chmod 644 "$tmp_conf"
+    fi
 
-    # 验证配置文件有效性
-    if ! validate_xray_config; then
+    # Validate the staged temp file before atomically replacing the live config.
+    if ! validate_xray_config "$tmp_conf"; then
+        rm -f -- "$tmp_conf"
         log_error "Generated config is invalid"
+        return 1
+    fi
+
+    if ! mv -f -- "$tmp_conf" "$XRAY_CONF"; then
+        rm -f -- "$tmp_conf"
         return 1
     fi
 
@@ -7446,7 +7464,9 @@ EOF
 
 # 根据所有 AnyTLS / Hysteria2 节点生成 sing-box 配置文件
 write_singbox_config() {
-    mkdir -p "$SINGBOX_DIR"
+    local conf_dir
+    conf_dir=$(dirname "$SINGBOX_CONF")
+    mkdir -p "$conf_dir"
 
     local inbounds_json="[]" providers_json="[]"
 
@@ -7565,11 +7585,19 @@ write_singbox_config() {
         return 1
     fi
 
-    echo "$config_json" > "$SINGBOX_CONF"
-    chmod 600 "$SINGBOX_CONF"
+    local tmp_conf
+    tmp_conf=$(mktemp "$conf_dir/.singbox.json.tmp.XXXXXX") || return 1
+    printf '%s\n' "$config_json" > "$tmp_conf"
+    chmod 600 "$tmp_conf"
 
-    if ! validate_singbox_config; then
+    if ! validate_singbox_config "$tmp_conf"; then
+        rm -f -- "$tmp_conf"
         log_error "Generated sing-box config is invalid"
+        return 1
+    fi
+
+    if ! mv -f -- "$tmp_conf" "$SINGBOX_CONF"; then
+        rm -f -- "$tmp_conf"
         return 1
     fi
 
@@ -14086,7 +14114,7 @@ case "${1:-}" in
 esac
 # proxy-hub-bundle-manifest-v1
 # header-bytes=536 header-sha256=3df1cad78a529b3a24d9a027c1dd8ca2941af51a0933a381cc6cefb6b0453533
-# body-bytes=587992 body-sha256=f04ff083b37d614a89fdc537e3f2a956adf10279c1f38ee72bbbca453da81025
-# build-id=f04ff083b37d614a89fdc537e3f2a956adf10279c1f38ee72bbbca453da81025
+# body-bytes=588925 body-sha256=2c7b0c67adabf580704433869c35dbb0ff73d87278b550f522819d74cd1552b3
+# build-id=2c7b0c67adabf580704433869c35dbb0ff73d87278b550f522819d74cd1552b3
 # module-count=11
 # proxy-hub-bundle-end-v1
