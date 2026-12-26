@@ -13,7 +13,13 @@ if [[ "${PROXY_HUB_XRAY_TRANSACTION_SANDBOXED:-0}" != "1" ]]; then
     transaction_tmp=$(mktemp -d "$transaction_tmp_base/proxy-hub-test.xray-transaction.XXXXXXXX")
     register_cleanup_dir "$transaction_tmp"
 
+    bwrap_caps=()
+    if [[ "$EUID" -eq 0 ]]; then
+        bwrap_caps=(--cap-add CAP_CHOWN)
+    fi
+
     bwrap \
+        "${bwrap_caps[@]}" \
         --ro-bind / / \
         --dev-bind /dev /dev \
         --proc /proc \
