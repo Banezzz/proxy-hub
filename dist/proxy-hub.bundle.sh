@@ -4549,7 +4549,16 @@ xray_preserve_transaction_target() {
         log_error "Refusing to overwrite an existing Xray transaction stage: $preserved"
         return 1
     fi
-    mv -n -T -- "$target" "$preserved" || return 1
+    # GNU coreutils >= 9.3 makes `mv -n` exit non-zero when the destination
+    # appears concurrently; classify that collision as an external conflict
+    # before returning.
+    if ! mv -n -T -- "$target" "$preserved"; then
+        if [[ -e "$preserved" || -L "$preserved" ]]; then
+            XRAY_RECOVERY_EXTERNAL_CONFLICT=1
+            log_error "No-clobber Xray staging collided with an existing destination: $preserved"
+        fi
+        return 1
+    fi
     if [[ -e "$target" || -L "$target" ]]; then
         XRAY_RECOVERY_EXTERNAL_CONFLICT=1
         log_error "No-clobber Xray staging did not move the canonical target"
@@ -14079,7 +14088,7 @@ case "${1:-}" in
 esac
 # proxy-hub-bundle-manifest-v1
 # header-bytes=536 header-sha256=3df1cad78a529b3a24d9a027c1dd8ca2941af51a0933a381cc6cefb6b0453533
-# body-bytes=587580 body-sha256=b5f6c0ebaf4728f87f2e13d1eaf0bc4fd71b6e6800744ef9ff92ef0a929e2f59
-# build-id=b5f6c0ebaf4728f87f2e13d1eaf0bc4fd71b6e6800744ef9ff92ef0a929e2f59
+# body-bytes=587992 body-sha256=ac9af845f7a72fb53428dcd15fbfdcf03b1b7692c13fa260edd1fb59120994f4
+# build-id=ac9af845f7a72fb53428dcd15fbfdcf03b1b7692c13fa260edd1fb59120994f4
 # module-count=11
 # proxy-hub-bundle-end-v1
