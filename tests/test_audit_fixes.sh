@@ -107,4 +107,30 @@ safe_load_node_config "$NODES_DIR/anytls_pad.env"
 assert_eq "c3RvcD04CjA9MzAtMzAK" "$ANYTLS_PADDING_B64" "safe_load_node_config loads ANYTLS_PADDING_B64"
 SCENARIO
 
+run_scenario encryption-key-not-in-argv <<'SCENARIO'
+load_modules
+setup_encryption_key
+assert_eq "600" "$(stat -c %a "$ENCRYPTION_KEY_FILE")" "key file has 0600 permissions"
+key_val=$(cat "$ENCRYPTION_KEY_FILE")
+
+# Legacy ciphertext encrypted with -pass pass:$key must still decrypt cleanly.
+legacy_ct=$(printf '%s' "legacy-secret-value" | openssl enc -aes-256-cbc -pbkdf2 -a -A -pass "pass:$key_val" 2>/dev/null)
+assert_eq "legacy-secret-value" "$(decrypt_value "$legacy_ct")" "decrypt_value stays compatible with existing ciphertexts"
+
+# Wrap openssl to verify no argv entry contains the raw key.
+cat >/srv/bin/openssl <<'WRAP'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> /srv/openssl.argv.log
+exec /usr/bin/openssl "$@"
+WRAP
+chmod 755 /srv/bin/openssl
+
+ct=$(encrypt_value "-n-leading-flag-secret")
+assert_eq "-n-leading-flag-secret" "$(decrypt_value "$ct")" "leading-flag plaintext round-trips"
+if grep -Fq -- "$key_val" /srv/openssl.argv.log; then
+    fail "raw encryption key leaked into openssl argv"
+fi
+assert_contains "$(cat /srv/openssl.argv.log)" "file:$ENCRYPTION_KEY_FILE" "openssl receives key via file: source"
+SCENARIO
+
 echo "All audit-fix contract tests passed."

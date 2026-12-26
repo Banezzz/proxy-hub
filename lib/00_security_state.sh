@@ -1175,8 +1175,8 @@ ENCRYPTION_KEY_FILE="/root/.reality_vision_key"
 
 setup_encryption_key() {
     if [[ ! -f "$ENCRYPTION_KEY_FILE" ]]; then
-        # Generate random key on first use
-        head -c 32 /dev/urandom | base64 > "$ENCRYPTION_KEY_FILE"
+        # Generate random key on first use with 0600 permissions from creation.
+        (umask 077; head -c 32 /dev/urandom | base64 > "$ENCRYPTION_KEY_FILE")
         chmod 600 "$ENCRYPTION_KEY_FILE"
     fi
 }
@@ -1186,13 +1186,10 @@ encrypt_value() {
     [[ -z "$plaintext" ]] && return 0
 
     setup_encryption_key
-    local key
-    key=$(cat "$ENCRYPTION_KEY_FILE")
 
-    # -A 让 base64 保持单行。节点文件是逐行的 KEY=VALUE，而 openssl 默认每 64 个字符
-    # 换行：明文达到 32 字节（UUID、REALITY 私钥等）时密文会变成两行，第二行在读取时
-    # 被丢弃，剩下的半截密文无法还原。
-    echo -n "$plaintext" | openssl enc -aes-256-cbc -pbkdf2 -a -A -pass "pass:$key" 2>/dev/null
+    # -A keeps base64 on a single line for KEY=VALUE .env storage, and -pass file:
+    # avoids exposing the master key in /proc/<pid>/cmdline.
+    printf '%s' "$plaintext" | openssl enc -aes-256-cbc -pbkdf2 -a -A -pass "file:$ENCRYPTION_KEY_FILE" 2>/dev/null
 }
 
 # Usage: decrypt_value VALUE [FIELD [NODE]]
@@ -1212,10 +1209,10 @@ decrypt_value() {
     fi
 
     # 解密同样需要 -A：不加时 openssl 拒绝超过约 1KB 的单行 base64。
-    local key="" plaintext=""
-    if [[ -f "$ENCRYPTION_KEY_FILE" ]] && key=$(cat "$ENCRYPTION_KEY_FILE") && \
+    local plaintext=""
+    if [[ -f "$ENCRYPTION_KEY_FILE" && -r "$ENCRYPTION_KEY_FILE" && -s "$ENCRYPTION_KEY_FILE" ]] && \
         plaintext=$(printf '%s\n' "$ciphertext" | \
-            openssl enc -aes-256-cbc -pbkdf2 -d -a -A -pass "pass:$key" 2>/dev/null); then
+            openssl enc -aes-256-cbc -pbkdf2 -d -a -A -pass "file:$ENCRYPTION_KEY_FILE" 2>/dev/null); then
         printf '%s\n' "$plaintext"
         return 0
     fi
