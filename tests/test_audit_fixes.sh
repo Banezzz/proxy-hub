@@ -295,4 +295,62 @@ if printf '999999\n' | swap_create; then
 fi
 SCENARIO
 
+run_scenario cmd-edit-xray-rollback <<'SCENARIO'
+load_modules
+cat >"$NODES_DIR/v1.env" <<'EOF'
+NODE_NAME=v1
+PROTOCOL_TYPE=vision
+PORT=443
+UUID=11111111-1111-1111-1111-111111111111
+SNI=www.microsoft.com
+PRIVATE_KEY=privkey123
+PUBLIC_KEY=pubkey123
+SHORT_ID=abcd1234
+EOF
+XRAY_BIN=/srv/bin/nonexistent-xray
+write_config
+assert_eq "443" "$(jq -r '.inbounds[0].port' "$XRAY_CONF")" "initial XRAY_CONF has port 443"
+
+cat >/srv/run_edit.sh <<'INNER'
+#!/usr/bin/env bash
+set -euo pipefail
+export PROXY_HUB_TESTING=1 CURRENT_LANG=en
+source /mnt/lib/00_security_state.sh
+source /mnt/lib/10_runtime_platform_ui.sh
+source /mnt/lib/15_xray_release.sh
+source /mnt/lib/20_installers_restart.sh
+source /mnt/lib/30_provision_network.sh
+source /mnt/lib/40_config_share.sh
+source /mnt/lib/50_node_commands.sh
+source /mnt/lib/60_system_tools.sh
+source /mnt/lib/70_ports_logs.sh
+source /mnt/lib/80_timesync.sh
+trap - EXIT INT TERM HUP
+NODES_DIR=/srv/nodes
+XRAY_CONF=/srv/xray/config.json
+SINGBOX_DIR=/srv/singbox
+SINGBOX_CONF=/srv/singbox/config.json
+SINGBOX_CERT_DIR=/srv/singbox/certs
+XRAY_BIN=/srv/bin/nonexistent-xray
+is_root() { return 0; }
+select_node() { CURRENT_NODE_NAME=v1; return 0; }
+prompt_port() { printf '8443\n'; }
+sleep() { :; }
+show_proxy_service_failure_logs() { :; }
+service_restart() { printf 'restart:%s\n' "$1" >> /srv/edit.log; return 0; }
+service_is_active() { return 1; }
+cmd_edit
+INNER
+chmod 755 /srv/run_edit.sh
+
+# Choose option 1 (change port -> 8443), then 0 (save & apply).
+edit_rc=0
+printf '1\n0\n' | script -qefc '/srv/run_edit.sh' /dev/null >/srv/edit.out 2>&1 || edit_rc=$?
+if [[ "$edit_rc" -eq 0 ]]; then
+    fail "cmd_edit should return non-zero when xray fails active check"
+fi
+assert_eq "443" "$(safe_read_config_value "$NODES_DIR/v1.env" "PORT")" "failed cmd_edit restores .env PORT"
+assert_eq "443" "$(jq -r '.inbounds[0].port' "$XRAY_CONF")" "failed cmd_edit restores XRAY_CONF port"
+SCENARIO
+
 echo "All audit-fix contract tests passed."

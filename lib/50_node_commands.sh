@@ -799,12 +799,29 @@ cmd_edit() {
             both:2)
                 XHTTP_PORT=$(prompt_port "新 XHTTP 端口 / New port" "${XHTTP_PORT}" "${PORT:-0}")
                 changed=true ;;
-            vision:1|shadowsocks:1|anytls:1|anytls_reality:1)
+            vision:1|anytls:1|anytls_reality:1)
                 PORT=$(prompt_port "新端口 / New port" "${PORT}")
                 changed=true ;;
+            shadowsocks:1)
+                local new_ss_port
+                new_ss_port=$(prompt_port "新端口 / New port" "${PORT}")
+                if hy2_hop_range_conflicts "${new_ss_port}-${new_ss_port}" "${CURRENT_NODE_NAME:-}"; then
+                    log_error "$(t2 "该端口与另一个 Hysteria2 节点的端口跳跃范围冲突" \
+                        "Port collides with another Hysteria2 node's port-hopping range"): $new_ss_port"
+                else
+                    PORT="$new_ss_port"
+                    changed=true
+                fi ;;
             hysteria2:1)
-                PORT=$(prompt_port "新 UDP 端口 / New UDP port" "${PORT}" 0 udp)
-                changed=true ;;
+                local new_hy2_port
+                new_hy2_port=$(prompt_port "新 UDP 端口 / New UDP port" "${PORT}" 0 udp)
+                if hy2_hop_range_conflicts "${new_hy2_port}-${new_hy2_port}" "${CURRENT_NODE_NAME:-}"; then
+                    log_error "$(t2 "该 UDP 端口与另一个 Hysteria2 节点的端口跳跃范围冲突" \
+                        "UDP port collides with another Hysteria2 node's port-hopping range"): $new_hy2_port"
+                else
+                    PORT="$new_hy2_port"
+                    changed=true
+                fi ;;
 
             # ---- SNI（测速 + 自定义）----
             vision:2|xhttp:2|both:3|anytls:2|anytls_reality:2)
@@ -818,10 +835,13 @@ cmd_edit() {
                 echo -n "  TLS SNI [${SNI:-www.bing.com}]: " >/dev/tty
                 read -r new_hy2_sni </dev/tty
                 new_hy2_sni="${new_hy2_sni:-${SNI:-www.bing.com}}"
-                if validate_tls_server_name "$new_hy2_sni"; then
+                if [[ -n "$HY2_DOMAIN" ]]; then
+                    if apply_hy2_acme_domain "$new_hy2_sni" "${HY2_EMAIL:-}"; then
+                        sni_changed=true
+                        changed=true
+                    fi
+                elif validate_tls_server_name "$new_hy2_sni"; then
                     SNI="$new_hy2_sni"
-                    # ACME 节点的 SNI 即证书域名，两者一起改。
-                    [[ -n "$HY2_DOMAIN" ]] && HY2_DOMAIN="${new_hy2_sni,,}"
                     sni_changed=true
                     changed=true
                 else
@@ -922,18 +942,52 @@ cmd_edit() {
         return 0
     fi
 
+    # Snapshot existing .env and self-signed cert/key so any apply failure
+    # leaves the previous node state and running service intact.
+    local node_file="$NODES_DIR/${CURRENT_NODE_NAME}.env"
+    local cert_file="$SINGBOX_CERT_DIR/${CURRENT_NODE_NAME}.crt"
+    local key_file="$SINGBOX_CERT_DIR/${CURRENT_NODE_NAME}.key"
+    local edit_snap_dir=""
+    edit_snap_dir=$(mktemp -d) || return 1
+    cp -p -- "$node_file" "$edit_snap_dir/node.env" || { rm -rf -- "$edit_snap_dir"; return 1; }
+    [[ -f "$cert_file" ]] && cp -p -- "$cert_file" "$edit_snap_dir/node.crt"
+    [[ -f "$key_file" ]] && cp -p -- "$key_file" "$edit_snap_dir/node.key"
+
+    _cmd_edit_rollback() {
+        local core_to_restore="$1"
+        cp -p -- "$edit_snap_dir/node.env" "$node_file" 2>/dev/null || true
+        [[ -f "$edit_snap_dir/node.crt" ]] && cp -p -- "$edit_snap_dir/node.crt" "$cert_file" 2>/dev/null || true
+        [[ -f "$edit_snap_dir/node.key" ]] && cp -p -- "$edit_snap_dir/node.key" "$key_file" 2>/dev/null || true
+        if [[ "$core_to_restore" == "singbox" ]]; then
+            singbox_sync >/dev/null 2>&1 || log_error "Rollback of sing-box failed; run regen manually"
+        else
+            write_config >/dev/null 2>&1 && { [[ "$proto_type" != "hysteria2" ]] || hy2_hop_sync >/dev/null 2>&1; } && \
+                service_restart xray >/dev/null 2>&1 || log_error "Rollback of Xray failed; run regen manually"
+        fi
+        rm -rf -- "$edit_snap_dir"
+    }
+
     # 写回 .env（save_env 会按当前全局变量重写该节点配置）
     save_env
 
     # 自签名 TLS 协议改了 SNI：重新生成证书（CN 跟随新 SNI）。与承载内核无关。
     if [[ "$proto_type" == "anytls" || ( "$proto_type" == "hysteria2" && -z "$HY2_DOMAIN" ) ]] && $sni_changed; then
-        rm -f "$SINGBOX_CERT_DIR/${CURRENT_NODE_NAME}.crt" "$SINGBOX_CERT_DIR/${CURRENT_NODE_NAME}.key" 2>/dev/null
-        gen_selfsigned_cert "$CURRENT_NODE_NAME" "$SNI" || return 1
+        rm -f "$cert_file" "$key_file" 2>/dev/null
+        if ! gen_selfsigned_cert "$CURRENT_NODE_NAME" "$SNI"; then
+            log_error "Failed to regenerate self-signed certificate; restoring previous node state"
+            _cmd_edit_rollback "$(node_core_of "$proto_type" "$hy2_core_before")"
+            return 1
+        fi
     fi
 
     # 重新生成对应内核配置并重启
     if [[ "$proto_type" == "hysteria2" && "${HY2_CORE:-}" != "$hy2_core_before" ]]; then
         if ! hy2_switch_core "$hy2_core_before"; then
+            # Restore any other fields edited in the same session alongside core switch.
+            cp -p -- "$edit_snap_dir/node.env" "$node_file" 2>/dev/null || true
+            [[ -f "$edit_snap_dir/node.crt" ]] && cp -p -- "$edit_snap_dir/node.crt" "$cert_file" 2>/dev/null || true
+            [[ -f "$edit_snap_dir/node.key" ]] && cp -p -- "$edit_snap_dir/node.key" "$key_file" 2>/dev/null || true
+            rm -rf -- "$edit_snap_dir"
             log_error "$(t2 "应用失败：未能切换承载内核，节点仍由原内核承载" \
                 "Apply failed: the node could not be moved and stays on its previous core")"
             return 1
@@ -941,22 +995,40 @@ cmd_edit() {
         open_node_firewall_ports "$proto_type"
     elif [[ "$(node_core_of "$proto_type" "$HY2_CORE")" == "singbox" ]]; then
         if ! singbox_sync; then
-            log_error "应用失败：sing-box 配置无效，请检查参数"
+            log_error "应用失败：sing-box 配置无效，正在回滚"
+            show_proxy_service_failure_logs "$SINGBOX_SERVICE" /var/log/sing-box.log
+            _cmd_edit_rollback "singbox"
             return 1
         fi
         open_node_firewall_ports "$proto_type"
     else
         if ! write_config; then
-            log_error "应用失败：Xray 配置无效，请检查参数"
+            log_error "应用失败：Xray 配置无效，正在回滚"
+            _cmd_edit_rollback "xray"
             return 1
         fi
-        if [[ "$proto_type" == "hysteria2" ]]; then
-            hy2_hop_sync || return 1
+        if [[ "$proto_type" == "hysteria2" ]] && ! hy2_hop_sync; then
+            log_error "应用失败：端口跳跃规则同步失败，正在回滚"
+            _cmd_edit_rollback "xray"
+            return 1
         fi
-        service_restart xray || return 1
+        if ! service_restart xray; then
+            log_error "Xray service restart failed after edit; rolling back"
+            show_proxy_service_failure_logs xray /var/log/xray/error.log
+            _cmd_edit_rollback "xray"
+            return 1
+        fi
+        sleep 1
+        if ! service_is_active xray; then
+            log_error "Xray service failed to become active after edit; rolling back"
+            show_proxy_service_failure_logs xray /var/log/xray/error.log
+            _cmd_edit_rollback "xray"
+            return 1
+        fi
         open_node_firewall_ports "$proto_type"
     fi
 
+    rm -rf -- "$edit_snap_dir"
     log_info "节点已更新 / Node updated"
     show_info
 }
