@@ -561,4 +561,28 @@ for p in "$XRAY_BIN" "${XRAY_BIN}.bak-v1.0.0-20260101-000000" "$XRAY_CONF" \
 done
 SCENARIO
 
+run_scenario upgrade-apply-env-and-skip-marker <<'SCENARIO'
+load_modules
+SERVICE_HARDENING_STATE_DIR=/srv/state/proxy-hub
+mkdir -p -- "$SERVICE_HARDENING_STATE_DIR"
+
+cmd_xray_update() { printf 'xray:%s:%s:%s\n' "${XRAY_CHANNEL:-}" "${XRAY_VERSION:-}" "${xray_version:-}" >> /srv/upg.log; }
+singbox_install_release() { printf 'sb:%s:%s:%s\n' "$1" "${SINGBOX_VERSION:-}" "${singbox_version:-}" >> /srv/upg.log; }
+service_hardening_ensure() { printf 'harden:%s\n' "$1" >> /srv/upg.log; return 0; }
+
+# 1. Pinned version env vars in caller shell must not hijack upgrade_apply core updates.
+XRAY_VERSION=v1.0.0 xray_version=v1.0.0 SINGBOX_VERSION=1.0.0 singbox_version=1.0.0 \
+    upgrade_apply core.xray core.singbox
+assert_contains "$(cat /srv/upg.log)" "xray:stable::" "upgrade_apply clears XRAY_VERSION overrides"
+assert_contains "$(cat /srv/upg.log)" "sb:update::" "upgrade_apply clears SINGBOX_VERSION overrides"
+
+# 2. A service with a .skip marker must not be re-attempted during svc.hardening.
+: >"$(service_hardening_skip_marker "$SINGBOX_SERVICE")"
+upgrade_apply svc.hardening
+assert_contains "$(cat /srv/upg.log)" "harden:xray" "unskipped service is hardened"
+if grep -Fq "harden:sing-box" /srv/upg.log; then
+    fail "service with .skip marker must not be re-attempted by upgrade_apply"
+fi
+SCENARIO
+
 echo "All audit-fix contract tests passed."

@@ -13494,12 +13494,12 @@ upgrade_apply() {
         case "$id" in
             core.xray)
                 log_info "$(t2 "正在更新 Xray..." "Updating Xray...")"
-                if XRAY_CHANNEL=stable cmd_xray_update; then upgrade_mark_done "$id"; else upgrade_mark_failed "$id"; fi
+                if XRAY_CHANNEL=stable XRAY_VERSION="" xray_version="" cmd_xray_update; then upgrade_mark_done "$id"; else upgrade_mark_failed "$id"; fi
                 XRAY_CAPS=""
                 ;;
             core.singbox)
                 log_info "$(t2 "正在更新 sing-box..." "Updating sing-box...")"
-                if singbox_install_release update; then upgrade_mark_done "$id"; else upgrade_mark_failed "$id"; fi
+                if SINGBOX_VERSION="" singbox_version="" singbox_install_release update; then upgrade_mark_done "$id"; else upgrade_mark_failed "$id"; fi
                 ;;
             node.*) node_ids+=("$id") ;;
             cfg.reality-fields) regen_requested=1 ;;
@@ -13566,6 +13566,7 @@ upgrade_apply() {
             svc.hardening)
                 local hardened=0 reverted=0
                 for svc in xray "$SINGBOX_SERVICE"; do
+                    [[ -e "$(service_hardening_skip_marker "$svc")" ]] && continue
                     rc=0
                     service_hardening_ensure "$svc" force || rc=$?
                     (( rc == 0 )) && hardened=1
@@ -14389,7 +14390,7 @@ case "${1:-}" in
 esac
 # proxy-hub-bundle-manifest-v1
 # header-bytes=536 header-sha256=3df1cad78a529b3a24d9a027c1dd8ca2941af51a0933a381cc6cefb6b0453533
-# body-bytes=603740 body-sha256=5fe0ce9751345a01a082301ffd39a9a082d67a14f6555705452d7fdc16f1fac7
-# build-id=5fe0ce9751345a01a082301ffd39a9a082d67a14f6555705452d7fdc16f1fac7
+# body-bytes=603893 body-sha256=a2f478015fb444b6069946cb38c22c9000ded64032b12faa3aa9d56f37837097
+# build-id=a2f478015fb444b6069946cb38c22c9000ded64032b12faa3aa9d56f37837097
 # module-count=11
 # proxy-hub-bundle-end-v1
