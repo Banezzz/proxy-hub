@@ -10512,8 +10512,14 @@ singbox_install_release() {
         service_is_active "$SINGBOX_SERVICE" || rc=1
         if (( rc != 0 )); then
             log_error "$(t2 "新版 sing-box 启动失败，正在恢复旧版本" "The new sing-box failed to start; restoring the previous version")"
-            cp -p -- "$backup" "${SINGBOX_BIN}.restore" && mv -f -- "${SINGBOX_BIN}.restore" "$SINGBOX_BIN"
-            service_restart "$SINGBOX_SERVICE" || true
+            local restore_stage=""
+            if restore_stage=$(mktemp "$(dirname "$SINGBOX_BIN")/.sing-box.restore.XXXXXXXX") && \
+               cp -p -- "$backup" "$restore_stage" && mv -f -- "$restore_stage" "$SINGBOX_BIN"; then
+                service_restart "$SINGBOX_SERVICE" || true
+            else
+                rm -f -- "${restore_stage:-}"
+                log_error "Failed to restore previous sing-box binary from $backup"
+            fi
             return 1
         fi
     fi
@@ -14383,7 +14389,7 @@ case "${1:-}" in
 esac
 # proxy-hub-bundle-manifest-v1
 # header-bytes=536 header-sha256=3df1cad78a529b3a24d9a027c1dd8ca2941af51a0933a381cc6cefb6b0453533
-# body-bytes=603447 body-sha256=2a8648e554e231f0493f3aedc5b3a0bc9aa72a9589ea97453c8a434af5df6f96
-# build-id=2a8648e554e231f0493f3aedc5b3a0bc9aa72a9589ea97453c8a434af5df6f96
+# body-bytes=603740 body-sha256=5fe0ce9751345a01a082301ffd39a9a082d67a14f6555705452d7fdc16f1fac7
+# build-id=5fe0ce9751345a01a082301ffd39a9a082d67a14f6555705452d7fdc16f1fac7
 # module-count=11
 # proxy-hub-bundle-end-v1
