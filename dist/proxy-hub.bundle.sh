@@ -9386,24 +9386,6 @@ cmd_uninstall() {
     remove_xray_restart_schedule
     service_stop xray
     service_disable xray
-    rm -f "$XRAY_CONF" "$LANG_FILE" "$NETSTACK_FILE"
-    rm -rf "$NODES_DIR"
-
-    # Alpine 使用手动安装，需要手动清理
-    if [[ "$PKG_MANAGER" == "apk" ]]; then
-        rm -f /usr/local/bin/xray
-        rm -rf /usr/local/etc/xray
-        rm -rf /usr/local/share/xray
-        rm -rf /var/log/xray
-        rm -f /etc/init.d/xray
-    else
-        # Security: Download script to temp file first, then execute
-        local tmp_installer="/tmp/xray-uninstall-$$.sh"
-        if secure_curl "https://github.com/XTLS/Xray-install/raw/main/install-release.sh" -o "$tmp_installer"; then
-            bash "$tmp_installer" remove >/dev/null 2>&1
-            rm -f "$tmp_installer"
-        fi
-    fi
 
     # 清除 Hysteria2 端口跳跃的 NAT 规则与 helper
     hy2_hop_remove
@@ -9412,16 +9394,46 @@ cmd_uninstall() {
     service_hardening_remove "$SINGBOX_SERVICE"
     rm -f -- "$(service_hardening_skip_marker xray)" "$(service_hardening_skip_marker "$SINGBOX_SERVICE")"
 
-    # 卸载 sing-box（AnyTLS / Hysteria2）
-    if [[ -f "$SINGBOX_BIN" ]] || [[ -f /etc/systemd/system/sing-box.service ]] || [[ -f /etc/init.d/sing-box ]]; then
+    # Remove Xray directly without downloading/running any remote uninstall script.
+    rm -f -- "$XRAY_BIN" "${XRAY_BIN}".bak-*
+    rm -f -- "$XRAY_CONF"
+    rm -rf -- "$(dirname "$XRAY_CONF")" /usr/local/share/xray /var/log/xray
+    rm -f -- /etc/systemd/system/xray.service /etc/systemd/system/xray@.service /etc/init.d/xray
+    rm -rf -- /etc/systemd/system/xray.service.d
+
+    # Remove sing-box (AnyTLS / Hysteria2) binary, backups, config, and unit files.
+    if [[ -f "$SINGBOX_BIN" ]] || [[ -d "$SINGBOX_DIR" ]] || [[ -f /etc/systemd/system/sing-box.service ]] || [[ -f /etc/init.d/sing-box ]]; then
         service_stop "$SINGBOX_SERVICE"
         service_disable "$SINGBOX_SERVICE"
-        rm -f "$SINGBOX_BIN"
-        rm -rf "$SINGBOX_DIR"
-        rm -f /etc/systemd/system/sing-box.service /etc/init.d/sing-box
-        rm -f /var/log/sing-box.log
-        systemctl daemon-reload 2>/dev/null || true
+        rm -f -- "$SINGBOX_BIN" "${SINGBOX_BIN}".bak-*
+        rm -rf -- "$SINGBOX_DIR"
+        rm -f -- /etc/systemd/system/sing-box.service /etc/init.d/sing-box /var/log/sing-box.log
+        rm -rf -- /etc/systemd/system/sing-box.service.d
     fi
+
+    # Remove geodata helper and scheduled cron job.
+    rm -f -- "$GEODATA_HELPER"
+    if command -v crontab &>/dev/null; then
+        local existing_cron filtered_cron
+        if existing_cron=$(crontab -l 2>/dev/null); then
+            filtered_cron=$(printf '%s\n' "$existing_cron" | grep -vF "$GEODATA_CRON_MARKER" || true)
+            if [[ "$filtered_cron" != "$existing_cron" ]]; then
+                printf '%s\n' "$filtered_cron" | crontab - 2>/dev/null || true
+            fi
+        fi
+    fi
+
+    # Remove standalone tool wrappers installed by install_standalone_tools.
+    local tool_name
+    for tool_name in xray-info xray-ports xray-logs xray-bbr xray-swap xray-warp xray-f2b xray-timesync; do
+        rm -f -- "/usr/local/bin/${tool_name}"
+    done
+
+    # Clean up proxy-hub state, node configs, cache, key, and metadata directories.
+    rm -f -- "$LANG_FILE" "$NETSTACK_FILE" "$CACHE_FILE" "$ENCRYPTION_KEY_FILE" "$UPGRADE_STATE_FILE" "$XRAY_RESTART_CONF"
+    rm -rf -- "$NODES_DIR" "$SERVICE_HARDENING_STATE_DIR"
+    rmdir -- "$(dirname "$XRAY_RESTART_CONF")" 2>/dev/null || true
+    systemctl daemon-reload 2>/dev/null || true
 
     log_info "$(msg uninstall_complete)"
 }
@@ -14371,7 +14383,7 @@ case "${1:-}" in
 esac
 # proxy-hub-bundle-manifest-v1
 # header-bytes=536 header-sha256=3df1cad78a529b3a24d9a027c1dd8ca2941af51a0933a381cc6cefb6b0453533
-# body-bytes=602533 body-sha256=c75c3ed8a4dad51bec488edb279a83d8beb767af57f0022783a075c5cf09d97e
-# build-id=c75c3ed8a4dad51bec488edb279a83d8beb767af57f0022783a075c5cf09d97e
+# body-bytes=603447 body-sha256=2a8648e554e231f0493f3aedc5b3a0bc9aa72a9589ea97453c8a434af5df6f96
+# build-id=2a8648e554e231f0493f3aedc5b3a0bc9aa72a9589ea97453c8a434af5df6f96
 # module-count=11
 # proxy-hub-bundle-end-v1

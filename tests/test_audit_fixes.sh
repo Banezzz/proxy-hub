@@ -526,4 +526,39 @@ assert_eq "DISPATCH:timesync" "$(/srv/tools-bin/xray-timesync)" "xray-timesync d
 [[ -L /srv/tools-bin/proxy-hub ]] || fail "proxy-hub symlink should be created"
 SCENARIO
 
+run_scenario uninstall-local-only-and-complete-cleanup <<'SCENARIO'
+load_modules
+XRAY_BIN=/srv/bin/xray
+SINGBOX_BIN=/srv/bin/sing-box
+LANG_FILE=/srv/root/.lang
+GEODATA_HELPER=/srv/bin/proxy-hub-geodata-update
+XRAY_RESTART_CONF=/srv/state/etc-proxy-hub/xray-restart.conf
+SERVICE_HARDENING_STATE_DIR=/srv/state/proxy-hub
+mkdir -p -- "$SERVICE_HARDENING_STATE_DIR" "$(dirname "$XRAY_RESTART_CONF")"
+
+touch "$XRAY_BIN" "${XRAY_BIN}.bak-v1.0.0-20260101-000000" "$XRAY_CONF" \
+    "$SINGBOX_BIN" "${SINGBOX_BIN}.bak-v1.0.0-20260101-000000" "$SINGBOX_CONF" \
+    "$NODES_DIR/n1.env" "$LANG_FILE" "$NETSTACK_FILE" "$CACHE_FILE" \
+    "$ENCRYPTION_KEY_FILE" "$UPGRADE_STATE_FILE" "$GEODATA_HELPER" "$XRAY_RESTART_CONF"
+
+remove_xray_restart_schedule() { :; }
+service_stop() { :; }
+service_disable() { :; }
+hy2_hop_remove() { :; }
+service_hardening_remove() { :; }
+systemctl() { :; }
+secure_curl() { fail "cmd_uninstall must never fetch or run remote uninstall scripts"; }
+curl() { fail "cmd_uninstall must never call curl"; }
+
+cmd_uninstall
+
+for p in "$XRAY_BIN" "${XRAY_BIN}.bak-v1.0.0-20260101-000000" "$XRAY_CONF" \
+    "$SINGBOX_BIN" "${SINGBOX_BIN}.bak-v1.0.0-20260101-000000" "$SINGBOX_DIR" \
+    "$NODES_DIR" "$LANG_FILE" "$NETSTACK_FILE" "$CACHE_FILE" \
+    "$ENCRYPTION_KEY_FILE" "$UPGRADE_STATE_FILE" "$GEODATA_HELPER" \
+    "$XRAY_RESTART_CONF" "$SERVICE_HARDENING_STATE_DIR"; do
+    assert_not_exists "$p"
+done
+SCENARIO
+
 echo "All audit-fix contract tests passed."
