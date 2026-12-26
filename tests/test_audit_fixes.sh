@@ -429,4 +429,31 @@ assert_contains "$(cat /srv/health-openssl.log)" "-4" "cmd_health passes netstac
 assert_contains "$(cat /srv/health-openssl.log)" "-tls1_3" "cmd_health passes TLS 1.3 flag"
 SCENARIO
 
+run_scenario main-menu-resilience-and-multicore <<'SCENARIO'
+load_modules
+# Load only show_menu/main_menu/cmd_tools definitions from 90_main.sh without running dispatch.
+source <(sed '/^# ============== 主入口 ==============/,$d' /mnt/lib/90_main.sh)
+
+clear() { :; }
+upgrade_startup_prompt() { :; }
+
+# 1. With only a sing-box node running and xray stopped, menu status must show green ●.
+cat >"$NODES_DIR/hy1.env" <<'EOF'
+NODE_NAME=hy1
+PROTOCOL_TYPE=hysteria2
+PORT=8443
+SNI=example.com
+HY2_PASSWORD=secret_password_123
+EOF
+service_is_active() { [[ "$1" == "$SINGBOX_SERVICE" ]]; }
+menu_out=$(show_menu)
+assert_contains "$menu_out" "●" "show_menu shows active green indicator for sing-box-only setup"
+
+# 2. Under set -e, a failing command (cmd_list returning 1) must return to main_menu instead of exiting.
+cmd_list() { echo "LIST_FAILED"; return 1; }
+loop_out=$(printf '5\n\n0\n' | main_menu)
+assert_contains "$loop_out" "LIST_FAILED" "main_menu invokes failing command"
+assert_contains "$loop_out" "Bye!" "main_menu survives non-zero command under set -e and reaches exit 0"
+SCENARIO
+
 echo "All audit-fix contract tests passed."
