@@ -514,7 +514,7 @@ singbox_sync() {
             service_disable "$SINGBOX_SERVICE"
         fi
         rm -f "$SINGBOX_CONF" 2>/dev/null
-        hy2_hop_sync
+        hy2_hop_sync || return 1
         return 0
     fi
 

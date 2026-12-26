@@ -209,4 +209,13 @@ FAKE_SB_FAIL=0 write_singbox_config
 assert_eq "8443" "$(jq -r '.inbounds[0].listen_port' "$SINGBOX_CONF")" "SINGBOX_CONF replaced atomically on success"
 SCENARIO
 
+run_scenario singbox-sync-zero-hop-failure <<'SCENARIO'
+load_modules
+SINGBOX_BIN=/srv/bin/nonexistent-singbox
+hy2_hop_sync() { return 1; }
+if singbox_sync; then
+    fail "singbox_sync should fail when hy2_hop_sync fails with zero sing-box nodes"
+fi
+SCENARIO
+
 echo "All audit-fix contract tests passed."

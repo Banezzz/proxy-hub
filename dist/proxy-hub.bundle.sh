@@ -7617,7 +7617,7 @@ singbox_sync() {
             service_disable "$SINGBOX_SERVICE"
         fi
         rm -f "$SINGBOX_CONF" 2>/dev/null
-        hy2_hop_sync
+        hy2_hop_sync || return 1
         return 0
     fi
 
@@ -14114,7 +14114,7 @@ case "${1:-}" in
 esac
 # proxy-hub-bundle-manifest-v1
 # header-bytes=536 header-sha256=3df1cad78a529b3a24d9a027c1dd8ca2941af51a0933a381cc6cefb6b0453533
-# body-bytes=588925 body-sha256=2c7b0c67adabf580704433869c35dbb0ff73d87278b550f522819d74cd1552b3
-# build-id=2c7b0c67adabf580704433869c35dbb0ff73d87278b550f522819d74cd1552b3
+# body-bytes=588937 body-sha256=7383b93c26358f8c0558c017cb01534651a151b94cc697e5785d6445563c13f3
+# build-id=7383b93c26358f8c0558c017cb01534651a151b94cc697e5785d6445563c13f3
 # module-count=11
 # proxy-hub-bundle-end-v1
