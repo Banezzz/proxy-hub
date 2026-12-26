@@ -353,4 +353,80 @@ assert_eq "443" "$(safe_read_config_value "$NODES_DIR/v1.env" "PORT")" "failed c
 assert_eq "443" "$(jq -r '.inbounds[0].port' "$XRAY_CONF")" "failed cmd_edit restores XRAY_CONF port"
 SCENARIO
 
+run_scenario status-health-list-fixes <<'SCENARIO'
+load_modules
+
+# 1. cmd_list decrypts encrypted secrets instead of printing U2FsdGVk...
+setup_encryption_key
+enc_uuid=$(encrypt_value "12345678-1111-2222-3333-444444444444")
+cat >"$NODES_DIR/enc_v.env" <<EOF
+NODE_NAME=enc_v
+PROTOCOL_TYPE=vision
+PORT=443
+UUID=$enc_uuid
+SNI=www.microsoft.com
+EOF
+cat >"$NODES_DIR/xonly.env" <<'EOF'
+NODE_NAME=xonly
+PROTOCOL_TYPE=xhttp
+XHTTP_PORT=8443
+XHTTP_PATH=/x1
+UUID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+SNI=www.apple.com
+EOF
+cat >"$NODES_DIR/ss1.env" <<'EOF'
+NODE_NAME=ss1
+PROTOCOL_TYPE=shadowsocks
+PORT=9000
+SS_METHOD=2022-blake3-aes-128-gcm
+SS_PASSWORD=plain_ss_secret_123
+EOF
+
+list_out=$(cmd_list)
+assert_contains "$list_out" "12345678..." "cmd_list shows decrypted UUID prefix"
+if [[ "$list_out" == *"U2FsdGVk"* ]]; then
+    fail "cmd_list must not print raw ciphertext"
+fi
+
+# 2. cmd_status shows XHTTP port for xhttp-only nodes.
+service_is_active() { return 0; }
+service_status() { :; }
+ss() {
+    case "$*" in
+        *"-tn state established"*)
+            printf 'State Recv-Q Send-Q Local Address:Port Peer Address:Port\n'
+            ;;
+        *"-lnt"*)
+            printf 'LISTEN 0 128 0.0.0.0:443 0.0.0.0:*\n'
+            printf 'LISTEN 0 128 0.0.0.0:8443 0.0.0.0:*\n'
+            printf 'LISTEN 0 128 0.0.0.0:9000 0.0.0.0:*\n'
+            ;;
+        *"-lnu"*)
+            printf 'UNCONN 0 0 0.0.0.0:9000 0.0.0.0:*\n'
+            ;;
+    esac
+}
+status_out=$(cmd_status)
+assert_contains "$status_out" "xonly (XHTTP Port 8443):" "cmd_status displays XHTTP_PORT for xhttp-only node"
+
+# 3. cmd_health verifies Shadowsocks TCP and UDP listeners and passes netstack family to openssl.
+netstack_save "v4"
+core_baseline_gaps() { :; }
+cat >/srv/bin/openssl <<'WRAP'
+#!/usr/bin/env bash
+if [[ "$1" == "s_client" && "$2" == "-help" ]]; then
+    printf '%s\n' "-tls1_3"
+    exit 0
+fi
+printf '%s\n' "$*" >> /srv/health-openssl.log
+exit 0
+WRAP
+chmod 755 /srv/bin/openssl
+health_out=$(cmd_health)
+assert_contains "$health_out" "Shadowsocks TCP port 9000 is listening" "cmd_health checks Shadowsocks TCP"
+assert_contains "$health_out" "Shadowsocks UDP port 9000 is listening" "cmd_health checks Shadowsocks UDP"
+assert_contains "$(cat /srv/health-openssl.log)" "-4" "cmd_health passes netstack family flag"
+assert_contains "$(cat /srv/health-openssl.log)" "-tls1_3" "cmd_health passes TLS 1.3 flag"
+SCENARIO
+
 echo "All audit-fix contract tests passed."

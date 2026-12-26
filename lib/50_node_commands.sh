@@ -460,6 +460,8 @@ cmd_list() {
         node_file=$(get_node_file "$node")
         # 使用安全的配置加载（防止命令注入）
         safe_load_node_config "$node_file"
+        local secrets_ok=1
+        decrypt_node_secrets 2>/dev/null || secrets_ok=0
         # 根据协议类型显示对应的端口
         local display_port=""
         local proto="${PROTOCOL_TYPE:-vision}"
@@ -477,19 +479,35 @@ cmd_list() {
         echo -e "  ${GREEN}$i.${NC} ${BLUE}$node${NC}"
         if [[ "$proto" == "shadowsocks" ]]; then
             echo -e "     Port: $display_port | Method: ${SS_METHOD:-N/A}"
-            echo -e "     Password: ${SS_PASSWORD:0:12}..."
+            if ((secrets_ok)); then
+                echo -e "     Password: ${SS_PASSWORD:0:12}..."
+            else
+                echo -e "     Password: <encrypted/unreadable>"
+            fi
         elif [[ "$proto" == "hysteria2" ]]; then
             echo -e "     Port: $display_port | Type: Hysteria2"
-            echo -e "     Password: ${HY2_PASSWORD:0:12}..."
+            if ((secrets_ok)); then
+                echo -e "     Password: ${HY2_PASSWORD:0:12}..."
+            else
+                echo -e "     Password: <encrypted/unreadable>"
+            fi
         elif [[ "$proto" == "anytls" || "$proto" == "anytls_reality" ]]; then
             local at_label="AnyTLS"
             [[ "$proto" == "anytls_reality" ]] && at_label="AnyTLS + REALITY"
             echo -e "     Port: $display_port | Type: $at_label"
-            echo -e "     Password: ${ANYTLS_PASSWORD:0:12}..."
+            if ((secrets_ok)); then
+                echo -e "     Password: ${ANYTLS_PASSWORD:0:12}..."
+            else
+                echo -e "     Password: <encrypted/unreadable>"
+            fi
             [[ "$proto" == "anytls_reality" ]] && echo -e "     SNI: $SNI"
         else
             echo -e "     Port: $display_port | SNI: $SNI"
-            echo -e "     UUID: ${UUID:0:8}..."
+            if ((secrets_ok)); then
+                echo -e "     UUID: ${UUID:0:8}..."
+            else
+                echo -e "     UUID: <encrypted/unreadable>"
+            fi
             if [[ -n "$XHTTP_PORT" ]] && [[ "$proto" != "vision" ]]; then
                 echo -e "     XHTTP: $XHTTP_PORT"
             fi
@@ -534,17 +552,40 @@ cmd_status() {
         echo -e "  ${BLUE}Active connections:${NC}"
         for node_file in "$NODES_DIR"/*.env; do
             [[ -f "$node_file" ]] || continue
-            local n_name n_port n_proto
+            local n_name n_port n_xhttp_port n_proto
             n_name=$(basename "$node_file" .env)
             n_port=$(safe_read_config_value "$node_file" "PORT")
+            n_xhttp_port=$(safe_read_config_value "$node_file" "XHTTP_PORT")
             n_proto=$(safe_read_config_value "$node_file" "PROTOCOL_TYPE")
+            if [[ -z "$n_proto" ]]; then
+                if [[ -n "$n_port" && -n "$n_xhttp_port" ]]; then
+                    n_proto="both"
+                elif [[ -n "$n_xhttp_port" ]]; then
+                    n_proto="xhttp"
+                else
+                    n_proto="vision"
+                fi
+            fi
             if [[ "$n_proto" == "hysteria2" ]]; then
                 echo -e "    $n_name (UDP $n_port): Hysteria2"
                 continue
             fi
-            local conn_count
-            conn_count=$(ss -tn state established "( sport = :${n_port} )" 2>/dev/null | tail -n +2 | wc -l)
-            echo -e "    $n_name (Port $n_port): ${GREEN}${conn_count}${NC}"
+            if [[ "$n_proto" == "xhttp" ]]; then
+                local xhttp_conns=0
+                [[ -n "$n_xhttp_port" ]] && xhttp_conns=$(ss -tn state established "( sport = :${n_xhttp_port} )" 2>/dev/null | tail -n +2 | wc -l)
+                echo -e "    $n_name (XHTTP Port ${n_xhttp_port:-N/A}): ${GREEN}${xhttp_conns}${NC}"
+                continue
+            fi
+            if [[ "$n_proto" == "both" ]]; then
+                local v_conns=0 x_conns=0
+                [[ -n "$n_port" ]] && v_conns=$(ss -tn state established "( sport = :${n_port} )" 2>/dev/null | tail -n +2 | wc -l)
+                [[ -n "$n_xhttp_port" ]] && x_conns=$(ss -tn state established "( sport = :${n_xhttp_port} )" 2>/dev/null | tail -n +2 | wc -l)
+                echo -e "    $n_name (Vision $n_port: ${GREEN}${v_conns}${NC}, XHTTP $n_xhttp_port: ${GREEN}${x_conns}${NC})"
+                continue
+            fi
+            local conn_count=0
+            [[ -n "$n_port" ]] && conn_count=$(ss -tn state established "( sport = :${n_port} )" 2>/dev/null | tail -n +2 | wc -l)
+            echo -e "    $n_name (Port ${n_port:-N/A}): ${GREEN}${conn_count}${NC}"
         done
     fi
 
@@ -1212,6 +1253,22 @@ cmd_health() {
             fi
         fi
 
+        if [[ "$n_protocol_type" == "shadowsocks" ]] && [[ -n "$n_port" ]]; then
+            if ss -lnt 2>/dev/null | grep -qE ":${n_port}([[:space:]]|$)"; then
+                echo -e "    ${GREEN}✓${NC} Shadowsocks TCP port $n_port is listening"
+            else
+                echo -e "    ${RED}✗${NC} Shadowsocks TCP port $n_port is not listening"
+                all_ok=false
+            fi
+            if ss -lnu 2>/dev/null | grep -qE ":${n_port}([[:space:]]|$)"; then
+                echo -e "    ${GREEN}✓${NC} Shadowsocks UDP port $n_port is listening"
+            else
+                echo -e "    ${RED}✗${NC} Shadowsocks UDP port $n_port is not listening"
+                all_ok=false
+            fi
+            continue
+        fi
+
         if [[ "$n_protocol_type" == "hysteria2" ]] && [[ -n "$n_port" ]]; then
             if ss -lnu 2>/dev/null | grep -qE ":${n_port}([[:space:]]|$)"; then
                 echo -e "    ${GREEN}✓${NC} Hysteria2 UDP port $n_port is listening"
@@ -1222,11 +1279,19 @@ cmd_health() {
             continue
         fi
 
-        # 测试 SNI 连接
-        if [[ -n "$n_sni" ]] && timeout 3 openssl s_client -connect "${n_sni}:443" -servername "$n_sni" </dev/null &>/dev/null; then
-            echo -e "    ${GREEN}✓${NC} SNI ($n_sni) is reachable"
-        elif [[ -n "$n_sni" ]]; then
-            echo -e "    ${YELLOW}!${NC} SNI ($n_sni) connection timeout"
+        # Probe SNI respecting the configured network stack and TLS 1.3 support.
+        if [[ -n "$n_sni" ]]; then
+            local health_family_flag health_tls_flag
+            local -a health_probe_args=()
+            health_family_flag=$(netstack_openssl_family)
+            [[ -n "$health_family_flag" ]] && health_probe_args+=("$health_family_flag")
+            health_tls_flag=$(sni_tls13_flag)
+            [[ -n "$health_tls_flag" ]] && health_probe_args+=("$health_tls_flag")
+            if timeout 3 openssl s_client ${health_probe_args[@]+"${health_probe_args[@]}"} -connect "${n_sni}:443" -servername "$n_sni" </dev/null &>/dev/null; then
+                echo -e "    ${GREEN}✓${NC} SNI ($n_sni) is reachable"
+            else
+                echo -e "    ${YELLOW}!${NC} SNI ($n_sni) connection timeout"
+            fi
         fi
     done
 
