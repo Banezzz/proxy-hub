@@ -22,31 +22,31 @@ cmd_tools() {
         echo -e "  ${GREEN}7.${NC} 日志查看 (Logs)"
         echo -e "  ${GREEN}8.${NC} $(msg xray_restart_title)"
         echo -e "  ${GREEN}9.${NC} $(msg xray_release_title)"
-        echo -e "  ${GREEN}11.${NC} sing-box $(t2 "版本 / 更新" "Version / Update")"
+        echo -e "  ${GREEN}10.${NC} sing-box $(t2 "版本 / 更新" "Version / Update")"
         echo ""
         echo -e "  ${BLUE}[其他]${NC}"
-        echo -e "  ${GREEN}10.${NC} 安装独立工具命令"
+        echo -e "  ${GREEN}11.${NC} 安装独立工具命令"
         echo -e "${CYAN}───────────────────────────────────────────────────────────────${NC}"
         echo -e "  ${RED}0.${NC} Back / 返回"
         echo ""
         echo -n "  $(msg menu_choice) [0-11]: "
-        read -r choice
+        read -r choice || return
 
         case "$choice" in
-            1) cmd_warp ;;
-            2) cmd_bbr ;;
-            3) cmd_swap ;;
-            4) cmd_fail2ban ;;
-            5) cmd_timesync ;;
-            6) cmd_ports ;;
-            7) cmd_logs ;;
-            8) cmd_xray_restart ;;
-            9) cmd_xray_release_menu ;;
-            11) cmd_singbox_release_menu ;;
-            10)
-                install_standalone_tools
+            1) cmd_warp || true ;;
+            2) cmd_bbr || true ;;
+            3) cmd_swap || true ;;
+            4) cmd_fail2ban || true ;;
+            5) cmd_timesync || true ;;
+            6) cmd_ports || true ;;
+            7) cmd_logs || true ;;
+            8) cmd_xray_restart || true ;;
+            9) cmd_xray_release_menu || true ;;
+            10) cmd_singbox_release_menu || true ;;
+            11)
+                install_standalone_tools || true
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             0) return ;;
             *) ;;
@@ -58,13 +58,25 @@ cmd_tools() {
 
 show_menu() {
     clear
-    local status_icon node_count
-    if service_is_active xray; then
+    local status_icon node_count x_nodes s_nodes x_up=0 s_up=0
+    node_count=$(count_nodes)
+    x_nodes=$(xray_node_count)
+    s_nodes=$(singbox_node_count)
+    service_is_active xray && x_up=1
+    service_is_active "$SINGBOX_SERVICE" && s_up=1
+    if ((x_nodes == 0 && s_nodes == 0)); then
+        if ((x_up || s_up)); then
+            status_icon="${GREEN}●${NC}"
+        else
+            status_icon="${RED}○${NC}"
+        fi
+    elif (((x_nodes == 0 || x_up) && (s_nodes == 0 || s_up))); then
         status_icon="${GREEN}●${NC}"
+    elif (((x_nodes > 0 && x_up) || (s_nodes > 0 && s_up))); then
+        status_icon="${YELLOW}◐${NC}"
     else
         status_icon="${RED}○${NC}"
     fi
-    node_count=$(count_nodes)
 
     echo ""
     echo -e "${CYAN}╔═══════════════════════════════════════════════════════════════╗${NC}"
@@ -110,80 +122,80 @@ main_menu() {
 
         case "$choice" in
             1)
-                cmd_install
+                cmd_install || true
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             2)
-                cmd_info
+                cmd_info || true
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             3)
-                cmd_qr
+                cmd_qr || true
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             4)
-                cmd_status
+                cmd_status || true
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             5)
-                cmd_list
+                cmd_list || true
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             6)
-                cmd_remove
+                cmd_remove || true
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             7)
-                cmd_restart
+                cmd_restart || true
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             8)
-                cmd_test_sni
+                cmd_test_sni || true
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             9)
-                cmd_health
+                cmd_health || true
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             [Ee])
-                cmd_edit
+                cmd_edit || true
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             [Ii])
-                cmd_update_ip
+                cmd_update_ip || true
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             [Nn])
-                cmd_netstack
+                cmd_netstack || true
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             [Tt])
-                cmd_tools
+                cmd_tools || true
                 ;;
             [Pp])
                 cmd_upgrade || true
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             [Ll])
-                select_language
+                select_language || true
                 ;;
             [Uu])
-                cmd_uninstall
+                cmd_uninstall || true
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             0)
                 echo -e "${GREEN}Bye!${NC}"

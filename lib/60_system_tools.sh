@@ -643,8 +643,14 @@ singbox_install_release() {
         service_is_active "$SINGBOX_SERVICE" || rc=1
         if (( rc != 0 )); then
             log_error "$(t2 "新版 sing-box 启动失败，正在恢复旧版本" "The new sing-box failed to start; restoring the previous version")"
-            cp -p -- "$backup" "${SINGBOX_BIN}.restore" && mv -f -- "${SINGBOX_BIN}.restore" "$SINGBOX_BIN"
-            service_restart "$SINGBOX_SERVICE" || true
+            local restore_stage=""
+            if restore_stage=$(mktemp "$(dirname "$SINGBOX_BIN")/.sing-box.restore.XXXXXXXX") && \
+               cp -p -- "$backup" "$restore_stage" && mv -f -- "$restore_stage" "$SINGBOX_BIN"; then
+                service_restart "$SINGBOX_SERVICE" || true
+            else
+                rm -f -- "${restore_stage:-}"
+                log_error "Failed to restore previous sing-box binary from $backup"
+            fi
             return 1
         fi
     fi
@@ -1067,12 +1073,17 @@ swap_create() {
     read -r size
     size=${size:-1024}
 
+    if ! [[ "$size" =~ ^[1-9][0-9]*$ ]] || (( size < 64 || size > 65536 )); then
+        log_error "Invalid swap size: must be an integer between 64 and 65536 MB"
+        return 1
+    fi
+
     log_info "Creating ${size}MB swap..."
     swapoff /swapfile 2>/dev/null || true
     rm -f /swapfile
 
-    if ! fallocate -l ${size}M /swapfile 2>/dev/null; then
-        dd if=/dev/zero of=/swapfile bs=1M count=$size status=progress
+    if ! fallocate -l "${size}M" /swapfile 2>/dev/null; then
+        dd if=/dev/zero of=/swapfile bs=1M count="$size" status=progress
     fi
     chmod 600 /swapfile
     mkswap /swapfile >/dev/null

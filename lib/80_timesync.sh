@@ -1064,12 +1064,12 @@ upgrade_apply() {
         case "$id" in
             core.xray)
                 log_info "$(t2 "正在更新 Xray..." "Updating Xray...")"
-                if XRAY_CHANNEL=stable cmd_xray_update; then upgrade_mark_done "$id"; else upgrade_mark_failed "$id"; fi
+                if XRAY_CHANNEL=stable XRAY_VERSION="" xray_version="" cmd_xray_update; then upgrade_mark_done "$id"; else upgrade_mark_failed "$id"; fi
                 XRAY_CAPS=""
                 ;;
             core.singbox)
                 log_info "$(t2 "正在更新 sing-box..." "Updating sing-box...")"
-                if singbox_install_release update; then upgrade_mark_done "$id"; else upgrade_mark_failed "$id"; fi
+                if SINGBOX_VERSION="" singbox_version="" singbox_install_release update; then upgrade_mark_done "$id"; else upgrade_mark_failed "$id"; fi
                 ;;
             node.*) node_ids+=("$id") ;;
             cfg.reality-fields) regen_requested=1 ;;
@@ -1136,6 +1136,7 @@ upgrade_apply() {
             svc.hardening)
                 local hardened=0 reverted=0
                 for svc in xray "$SINGBOX_SERVICE"; do
+                    [[ -e "$(service_hardening_skip_marker "$svc")" ]] && continue
                     rc=0
                     service_hardening_ensure "$svc" force || rc=$?
                     (( rc == 0 )) && hardened=1

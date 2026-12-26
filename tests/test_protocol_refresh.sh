@@ -320,10 +320,11 @@ run_scenario selfsigned-cert-algorithm <<'SCENARIO'
 load_modules
 gen_selfsigned_cert algo edge.example.com
 cert_text=$(openssl x509 -in "$SINGBOX_CERT_DIR/algo.crt" -noout -text)
+cert_subject=$(openssl x509 -in "$SINGBOX_CERT_DIR/algo.crt" -noout -subject -nameopt RFC2253)
 assert_contains "$cert_text" "Public Key Algorithm: id-ecPublicKey" "the certificate key must be ECDSA"
 assert_contains "$cert_text" "prime256v1" "the certificate curve must be P-256"
 assert_not_contains "$cert_text" "ED25519" "Ed25519 certificates break Chrome-parroting Hysteria2 clients"
-assert_contains "$cert_text" "CN = edge.example.com" "the certificate CN follows the SNI"
+assert_contains "$cert_subject" "CN=edge.example.com" "the certificate CN follows the SNI"
 assert_eq "600" "$(stat -c '%a' "$SINGBOX_CERT_DIR/algo.key")" "the private key must stay private"
 SCENARIO
 

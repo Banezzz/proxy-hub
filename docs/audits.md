@@ -103,18 +103,15 @@
 - 说明：此处刻意不给这些变量补默认值——无终端时提示本身也无法显示，静默选取默认
   协议或默认端口会让用户得到一个自己从未选择的节点，比失败关闭更糟。
 
-## sing-box release 的摘要字段未对真实 GitHub API 验证
+## sing-box release 的摘要字段已通过真实 GitHub API 验证（需实机端到端复验）
 
-- 严重性：medium
+- 严重性：low
 - 影响范围：`install_singbox`（首次安装 AnyTLS / Hysteria2 节点）与 `singbox-update`。
-- 触发条件：GitHub release API 对 SagerNet/sing-box 资产返回的 `digest` 字段缺失，或
-  格式不是 `sha256:<64 位十六进制>`。
-- 影响：按设计失败关闭，sing-box 无法安装或更新，报错会指出缺少 SHA-256。实现这一
-  路径时所在的环境无法访问 `api.github.com`，该字段只用符合 GitHub 文档格式的夹具
-  数据测试过，没有对真实 API 响应跑过一次。
-- 临时缓解：自行核对归档的 SHA-256 后，用 `SINGBOX_SHA256=<hex>` 明确给出期望值；
-  脚本仍然按它校验。合入后应在一台真实主机上执行一次全新安装和一次
-  `singbox-update`，确认默认路径可用后关闭本项。
+- 现状：已对真实 `https://api.github.com/repos/SagerNet/sing-box/releases/latest`
+  响应核对，`linux-{amd64,arm64}{,-musl}.tar.gz` 资产均带有符合 `sha256:<64 位十六进制>`
+  格式的 `digest` 字段；仅当未来上游缺失或变更该字段时，下载会按设计失败关闭。
+- 临时缓解：如遇到缺少 `digest` 字段的旧版或镜像 release，自行核对归档 SHA-256 后可用
+  `SINGBOX_SHA256=<hex>` 明确指定；脚本仍然按该值校验。
 
 ## Hysteria2 的 ACME 签发没有端到端验证
 

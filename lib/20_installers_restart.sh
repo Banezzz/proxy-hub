@@ -129,7 +129,16 @@ xray_preserve_transaction_target() {
         log_error "Refusing to overwrite an existing Xray transaction stage: $preserved"
         return 1
     fi
-    mv -n -T -- "$target" "$preserved" || return 1
+    # GNU coreutils >= 9.3 makes `mv -n` exit non-zero when the destination
+    # appears concurrently; classify that collision as an external conflict
+    # before returning.
+    if ! mv -n -T -- "$target" "$preserved"; then
+        if [[ -e "$preserved" || -L "$preserved" ]]; then
+            XRAY_RECOVERY_EXTERNAL_CONFLICT=1
+            log_error "No-clobber Xray staging collided with an existing destination: $preserved"
+        fi
+        return 1
+    fi
     if [[ -e "$target" || -L "$target" ]]; then
         XRAY_RECOVERY_EXTERNAL_CONFLICT=1
         log_error "No-clobber Xray staging did not move the canonical target"

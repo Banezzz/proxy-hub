@@ -13,6 +13,16 @@ if [[ "${PROXY_HUB_XRAY_TRANSACTION_SANDBOXED:-0}" != "1" ]]; then
     transaction_tmp=$(mktemp -d "$transaction_tmp_base/proxy-hub-test.xray-transaction.XXXXXXXX")
     register_cleanup_dir "$transaction_tmp"
 
+    # Pre-create the foreign-owned ancestor directory on the host before entering
+    # bwrap, because newer bubblewrap drops CAP_CHOWN inside the sandbox even
+    # when invoked as root.
+    if [[ "$EUID" -eq 0 ]]; then
+        mkdir -p -- "$transaction_tmp/unsafe-tmp-ancestor/attacker/private"
+        chmod 0755 -- "$transaction_tmp/unsafe-tmp-ancestor/attacker"
+        chmod 0700 -- "$transaction_tmp/unsafe-tmp-ancestor/attacker/private"
+        chown 65534:65534 -- "$transaction_tmp/unsafe-tmp-ancestor/attacker"
+    fi
+
     bwrap \
         --ro-bind / / \
         --dev-bind /dev /dev \
@@ -584,7 +594,9 @@ test_unsafe_tmp_ancestor_is_rejected() (
     original_tmp="$TMPDIR"
     mkdir -p "$CASE_DIR/attacker/private"
     chmod 0700 "$CASE_DIR/attacker/private"
-    chown 65534:65534 "$CASE_DIR/attacker"
+    if [[ "$(stat -c '%u' "$CASE_DIR/attacker" 2>/dev/null || true)" != "65534" ]]; then
+        chown 65534:65534 "$CASE_DIR/attacker"
+    fi
     TMPDIR="$CASE_DIR/attacker/private"
 
     install_xray_release v2.0.0 fixed-update || rc=$?

@@ -111,25 +111,33 @@ cmd_install() {
         return 1
     fi
 
-    log_info "$(msg installing)"
-
-    # 清空上一次操作残留的节点变量。这些是进程级全局量：同一次菜单会话里连续安装
-    # 或先查看再安装时，未重置的字段会把上一个节点的 UUID/密钥/端口带进新节点的 .env。
-    reset_node_state
-
-    # 网络栈（可选 ipstack=dual|v4|v6）。必须在 SNI 测速与 IP 探测之前落盘：
-    # 两者都按当前设置限定协议族，之后的 write_config 也要用它决定监听地址与出站。
+    # Persist optional ipstack=dual|v4|v6 before SNI probing and IP detection,
+    # and restore the previous mode if installation fails before completion.
+    local prev_stack="" stack_changed=0
     if [[ -n "${ipstack:-}" ]]; then
         local requested_stack
         if ! requested_stack=$(netstack_normalize "$ipstack"); then
             log_error "Invalid ipstack value: $ipstack (expected dual, v4, or v6)"
             return 1
         fi
-        if ! netstack_save "$requested_stack"; then
-            log_error "Failed to persist network stack setting"
-            return 1
+        prev_stack=$(netstack_mode)
+        if [[ "$requested_stack" != "$prev_stack" ]]; then
+            if ! netstack_save "$requested_stack"; then
+                log_error "Failed to persist network stack setting"
+                return 1
+            fi
+            stack_changed=1
+            rm -f -- "$CACHE_FILE" 2>/dev/null || true
         fi
     fi
+
+    _cmd_install_body() {
+    log_info "$(msg installing)"
+
+    # 清空上一次操作残留的节点变量。这些是进程级全局量：同一次菜单会话里连续安装
+    # 或先查看再安装时，未重置的字段会把上一个节点的 UUID/密钥/端口带进新节点的 .env。
+    reset_node_state
+
     log_info "Network stack: $(netstack_label "$(netstack_mode)")"
 
     # 仅安装通用依赖（curl/tar/jq/qrencode/openssl 等）。
@@ -270,7 +278,7 @@ cmd_install() {
         choose_ports
 
         # 生成密码与随机化 padding scheme
-        gen_anytls_password
+        gen_anytls_password || return 1
         ANYTLS_PADDING_B64="$(gen_anytls_padding | base64 -w0)"
         log_info "已生成随机化 AnyTLS padding scheme"
 
@@ -400,6 +408,17 @@ cmd_install() {
     if [[ "$PROTOCOL_TYPE" == "shadowsocks" ]]; then
         prompt_timesync_for_ss2022
     fi
+    }
+
+    local install_rc=0
+    _cmd_install_body "$@" || install_rc=$?
+    unset -f _cmd_install_body
+    if ((install_rc != 0 && stack_changed == 1)); then
+        netstack_save "$prev_stack" >/dev/null 2>&1 || \
+            log_error "Failed to restore previous network stack setting"
+        rm -f -- "$CACHE_FILE" 2>/dev/null || true
+    fi
+    return "$install_rc"
 }
 
 cmd_info() {
@@ -441,6 +460,8 @@ cmd_list() {
         node_file=$(get_node_file "$node")
         # 使用安全的配置加载（防止命令注入）
         safe_load_node_config "$node_file"
+        local secrets_ok=1
+        decrypt_node_secrets 2>/dev/null || secrets_ok=0
         # 根据协议类型显示对应的端口
         local display_port=""
         local proto="${PROTOCOL_TYPE:-vision}"
@@ -458,19 +479,35 @@ cmd_list() {
         echo -e "  ${GREEN}$i.${NC} ${BLUE}$node${NC}"
         if [[ "$proto" == "shadowsocks" ]]; then
             echo -e "     Port: $display_port | Method: ${SS_METHOD:-N/A}"
-            echo -e "     Password: ${SS_PASSWORD:0:12}..."
+            if ((secrets_ok)); then
+                echo -e "     Password: ${SS_PASSWORD:0:12}..."
+            else
+                echo -e "     Password: <encrypted/unreadable>"
+            fi
         elif [[ "$proto" == "hysteria2" ]]; then
             echo -e "     Port: $display_port | Type: Hysteria2"
-            echo -e "     Password: ${HY2_PASSWORD:0:12}..."
+            if ((secrets_ok)); then
+                echo -e "     Password: ${HY2_PASSWORD:0:12}..."
+            else
+                echo -e "     Password: <encrypted/unreadable>"
+            fi
         elif [[ "$proto" == "anytls" || "$proto" == "anytls_reality" ]]; then
             local at_label="AnyTLS"
             [[ "$proto" == "anytls_reality" ]] && at_label="AnyTLS + REALITY"
             echo -e "     Port: $display_port | Type: $at_label"
-            echo -e "     Password: ${ANYTLS_PASSWORD:0:12}..."
+            if ((secrets_ok)); then
+                echo -e "     Password: ${ANYTLS_PASSWORD:0:12}..."
+            else
+                echo -e "     Password: <encrypted/unreadable>"
+            fi
             [[ "$proto" == "anytls_reality" ]] && echo -e "     SNI: $SNI"
         else
             echo -e "     Port: $display_port | SNI: $SNI"
-            echo -e "     UUID: ${UUID:0:8}..."
+            if ((secrets_ok)); then
+                echo -e "     UUID: ${UUID:0:8}..."
+            else
+                echo -e "     UUID: <encrypted/unreadable>"
+            fi
             if [[ -n "$XHTTP_PORT" ]] && [[ "$proto" != "vision" ]]; then
                 echo -e "     XHTTP: $XHTTP_PORT"
             fi
@@ -515,17 +552,40 @@ cmd_status() {
         echo -e "  ${BLUE}Active connections:${NC}"
         for node_file in "$NODES_DIR"/*.env; do
             [[ -f "$node_file" ]] || continue
-            local n_name n_port n_proto
+            local n_name n_port n_xhttp_port n_proto
             n_name=$(basename "$node_file" .env)
             n_port=$(safe_read_config_value "$node_file" "PORT")
+            n_xhttp_port=$(safe_read_config_value "$node_file" "XHTTP_PORT")
             n_proto=$(safe_read_config_value "$node_file" "PROTOCOL_TYPE")
+            if [[ -z "$n_proto" ]]; then
+                if [[ -n "$n_port" && -n "$n_xhttp_port" ]]; then
+                    n_proto="both"
+                elif [[ -n "$n_xhttp_port" ]]; then
+                    n_proto="xhttp"
+                else
+                    n_proto="vision"
+                fi
+            fi
             if [[ "$n_proto" == "hysteria2" ]]; then
                 echo -e "    $n_name (UDP $n_port): Hysteria2"
                 continue
             fi
-            local conn_count
-            conn_count=$(ss -tn state established "( sport = :${n_port} )" 2>/dev/null | tail -n +2 | wc -l)
-            echo -e "    $n_name (Port $n_port): ${GREEN}${conn_count}${NC}"
+            if [[ "$n_proto" == "xhttp" ]]; then
+                local xhttp_conns=0
+                [[ -n "$n_xhttp_port" ]] && xhttp_conns=$(ss -tn state established "( sport = :${n_xhttp_port} )" 2>/dev/null | tail -n +2 | wc -l)
+                echo -e "    $n_name (XHTTP Port ${n_xhttp_port:-N/A}): ${GREEN}${xhttp_conns}${NC}"
+                continue
+            fi
+            if [[ "$n_proto" == "both" ]]; then
+                local v_conns=0 x_conns=0
+                [[ -n "$n_port" ]] && v_conns=$(ss -tn state established "( sport = :${n_port} )" 2>/dev/null | tail -n +2 | wc -l)
+                [[ -n "$n_xhttp_port" ]] && x_conns=$(ss -tn state established "( sport = :${n_xhttp_port} )" 2>/dev/null | tail -n +2 | wc -l)
+                echo -e "    $n_name (Vision $n_port: ${GREEN}${v_conns}${NC}, XHTTP $n_xhttp_port: ${GREEN}${x_conns}${NC})"
+                continue
+            fi
+            local conn_count=0
+            [[ -n "$n_port" ]] && conn_count=$(ss -tn state established "( sport = :${n_port} )" 2>/dev/null | tail -n +2 | wc -l)
+            echo -e "    $n_name (Port ${n_port:-N/A}): ${GREEN}${conn_count}${NC}"
         done
     fi
 
@@ -780,12 +840,29 @@ cmd_edit() {
             both:2)
                 XHTTP_PORT=$(prompt_port "新 XHTTP 端口 / New port" "${XHTTP_PORT}" "${PORT:-0}")
                 changed=true ;;
-            vision:1|shadowsocks:1|anytls:1|anytls_reality:1)
+            vision:1|anytls:1|anytls_reality:1)
                 PORT=$(prompt_port "新端口 / New port" "${PORT}")
                 changed=true ;;
+            shadowsocks:1)
+                local new_ss_port
+                new_ss_port=$(prompt_port "新端口 / New port" "${PORT}")
+                if hy2_hop_range_conflicts "${new_ss_port}-${new_ss_port}" "${CURRENT_NODE_NAME:-}"; then
+                    log_error "$(t2 "该端口与另一个 Hysteria2 节点的端口跳跃范围冲突" \
+                        "Port collides with another Hysteria2 node's port-hopping range"): $new_ss_port"
+                else
+                    PORT="$new_ss_port"
+                    changed=true
+                fi ;;
             hysteria2:1)
-                PORT=$(prompt_port "新 UDP 端口 / New UDP port" "${PORT}" 0 udp)
-                changed=true ;;
+                local new_hy2_port
+                new_hy2_port=$(prompt_port "新 UDP 端口 / New UDP port" "${PORT}" 0 udp)
+                if hy2_hop_range_conflicts "${new_hy2_port}-${new_hy2_port}" "${CURRENT_NODE_NAME:-}"; then
+                    log_error "$(t2 "该 UDP 端口与另一个 Hysteria2 节点的端口跳跃范围冲突" \
+                        "UDP port collides with another Hysteria2 node's port-hopping range"): $new_hy2_port"
+                else
+                    PORT="$new_hy2_port"
+                    changed=true
+                fi ;;
 
             # ---- SNI（测速 + 自定义）----
             vision:2|xhttp:2|both:3|anytls:2|anytls_reality:2)
@@ -799,10 +876,13 @@ cmd_edit() {
                 echo -n "  TLS SNI [${SNI:-www.bing.com}]: " >/dev/tty
                 read -r new_hy2_sni </dev/tty
                 new_hy2_sni="${new_hy2_sni:-${SNI:-www.bing.com}}"
-                if validate_tls_server_name "$new_hy2_sni"; then
+                if [[ -n "$HY2_DOMAIN" ]]; then
+                    if apply_hy2_acme_domain "$new_hy2_sni" "${HY2_EMAIL:-}"; then
+                        sni_changed=true
+                        changed=true
+                    fi
+                elif validate_tls_server_name "$new_hy2_sni"; then
                     SNI="$new_hy2_sni"
-                    # ACME 节点的 SNI 即证书域名，两者一起改。
-                    [[ -n "$HY2_DOMAIN" ]] && HY2_DOMAIN="${new_hy2_sni,,}"
                     sni_changed=true
                     changed=true
                 else
@@ -848,6 +928,7 @@ cmd_edit() {
                 log_info "密码已重新生成"
                 changed=true ;;
             anytls:3|anytls_reality:3)
+                unset atpwd
                 gen_anytls_password
                 changed=true ;;
             hysteria2:3)
@@ -902,18 +983,52 @@ cmd_edit() {
         return 0
     fi
 
+    # Snapshot existing .env and self-signed cert/key so any apply failure
+    # leaves the previous node state and running service intact.
+    local node_file="$NODES_DIR/${CURRENT_NODE_NAME}.env"
+    local cert_file="$SINGBOX_CERT_DIR/${CURRENT_NODE_NAME}.crt"
+    local key_file="$SINGBOX_CERT_DIR/${CURRENT_NODE_NAME}.key"
+    local edit_snap_dir=""
+    edit_snap_dir=$(mktemp -d) || return 1
+    cp -p -- "$node_file" "$edit_snap_dir/node.env" || { rm -rf -- "$edit_snap_dir"; return 1; }
+    [[ -f "$cert_file" ]] && cp -p -- "$cert_file" "$edit_snap_dir/node.crt"
+    [[ -f "$key_file" ]] && cp -p -- "$key_file" "$edit_snap_dir/node.key"
+
+    _cmd_edit_rollback() {
+        local core_to_restore="$1"
+        cp -p -- "$edit_snap_dir/node.env" "$node_file" 2>/dev/null || true
+        [[ -f "$edit_snap_dir/node.crt" ]] && cp -p -- "$edit_snap_dir/node.crt" "$cert_file" 2>/dev/null || true
+        [[ -f "$edit_snap_dir/node.key" ]] && cp -p -- "$edit_snap_dir/node.key" "$key_file" 2>/dev/null || true
+        if [[ "$core_to_restore" == "singbox" ]]; then
+            singbox_sync >/dev/null 2>&1 || log_error "Rollback of sing-box failed; run regen manually"
+        else
+            write_config >/dev/null 2>&1 && { [[ "$proto_type" != "hysteria2" ]] || hy2_hop_sync >/dev/null 2>&1; } && \
+                service_restart xray >/dev/null 2>&1 || log_error "Rollback of Xray failed; run regen manually"
+        fi
+        rm -rf -- "$edit_snap_dir"
+    }
+
     # 写回 .env（save_env 会按当前全局变量重写该节点配置）
     save_env
 
     # 自签名 TLS 协议改了 SNI：重新生成证书（CN 跟随新 SNI）。与承载内核无关。
     if [[ "$proto_type" == "anytls" || ( "$proto_type" == "hysteria2" && -z "$HY2_DOMAIN" ) ]] && $sni_changed; then
-        rm -f "$SINGBOX_CERT_DIR/${CURRENT_NODE_NAME}.crt" "$SINGBOX_CERT_DIR/${CURRENT_NODE_NAME}.key" 2>/dev/null
-        gen_selfsigned_cert "$CURRENT_NODE_NAME" "$SNI" || return 1
+        rm -f "$cert_file" "$key_file" 2>/dev/null
+        if ! gen_selfsigned_cert "$CURRENT_NODE_NAME" "$SNI"; then
+            log_error "Failed to regenerate self-signed certificate; restoring previous node state"
+            _cmd_edit_rollback "$(node_core_of "$proto_type" "$hy2_core_before")"
+            return 1
+        fi
     fi
 
     # 重新生成对应内核配置并重启
     if [[ "$proto_type" == "hysteria2" && "${HY2_CORE:-}" != "$hy2_core_before" ]]; then
         if ! hy2_switch_core "$hy2_core_before"; then
+            # Restore any other fields edited in the same session alongside core switch.
+            cp -p -- "$edit_snap_dir/node.env" "$node_file" 2>/dev/null || true
+            [[ -f "$edit_snap_dir/node.crt" ]] && cp -p -- "$edit_snap_dir/node.crt" "$cert_file" 2>/dev/null || true
+            [[ -f "$edit_snap_dir/node.key" ]] && cp -p -- "$edit_snap_dir/node.key" "$key_file" 2>/dev/null || true
+            rm -rf -- "$edit_snap_dir"
             log_error "$(t2 "应用失败：未能切换承载内核，节点仍由原内核承载" \
                 "Apply failed: the node could not be moved and stays on its previous core")"
             return 1
@@ -921,22 +1036,40 @@ cmd_edit() {
         open_node_firewall_ports "$proto_type"
     elif [[ "$(node_core_of "$proto_type" "$HY2_CORE")" == "singbox" ]]; then
         if ! singbox_sync; then
-            log_error "应用失败：sing-box 配置无效，请检查参数"
+            log_error "应用失败：sing-box 配置无效，正在回滚"
+            show_proxy_service_failure_logs "$SINGBOX_SERVICE" /var/log/sing-box.log
+            _cmd_edit_rollback "singbox"
             return 1
         fi
         open_node_firewall_ports "$proto_type"
     else
         if ! write_config; then
-            log_error "应用失败：Xray 配置无效，请检查参数"
+            log_error "应用失败：Xray 配置无效，正在回滚"
+            _cmd_edit_rollback "xray"
             return 1
         fi
-        if [[ "$proto_type" == "hysteria2" ]]; then
-            hy2_hop_sync || return 1
+        if [[ "$proto_type" == "hysteria2" ]] && ! hy2_hop_sync; then
+            log_error "应用失败：端口跳跃规则同步失败，正在回滚"
+            _cmd_edit_rollback "xray"
+            return 1
         fi
-        service_restart xray || return 1
+        if ! service_restart xray; then
+            log_error "Xray service restart failed after edit; rolling back"
+            show_proxy_service_failure_logs xray /var/log/xray/error.log
+            _cmd_edit_rollback "xray"
+            return 1
+        fi
+        sleep 1
+        if ! service_is_active xray; then
+            log_error "Xray service failed to become active after edit; rolling back"
+            show_proxy_service_failure_logs xray /var/log/xray/error.log
+            _cmd_edit_rollback "xray"
+            return 1
+        fi
         open_node_firewall_ports "$proto_type"
     fi
 
+    rm -rf -- "$edit_snap_dir"
     log_info "节点已更新 / Node updated"
     show_info
 }
@@ -947,24 +1080,6 @@ cmd_uninstall() {
     remove_xray_restart_schedule
     service_stop xray
     service_disable xray
-    rm -f "$XRAY_CONF" "$LANG_FILE" "$NETSTACK_FILE"
-    rm -rf "$NODES_DIR"
-
-    # Alpine 使用手动安装，需要手动清理
-    if [[ "$PKG_MANAGER" == "apk" ]]; then
-        rm -f /usr/local/bin/xray
-        rm -rf /usr/local/etc/xray
-        rm -rf /usr/local/share/xray
-        rm -rf /var/log/xray
-        rm -f /etc/init.d/xray
-    else
-        # Security: Download script to temp file first, then execute
-        local tmp_installer="/tmp/xray-uninstall-$$.sh"
-        if secure_curl "https://github.com/XTLS/Xray-install/raw/main/install-release.sh" -o "$tmp_installer"; then
-            bash "$tmp_installer" remove >/dev/null 2>&1
-            rm -f "$tmp_installer"
-        fi
-    fi
 
     # 清除 Hysteria2 端口跳跃的 NAT 规则与 helper
     hy2_hop_remove
@@ -973,16 +1088,46 @@ cmd_uninstall() {
     service_hardening_remove "$SINGBOX_SERVICE"
     rm -f -- "$(service_hardening_skip_marker xray)" "$(service_hardening_skip_marker "$SINGBOX_SERVICE")"
 
-    # 卸载 sing-box（AnyTLS / Hysteria2）
-    if [[ -f "$SINGBOX_BIN" ]] || [[ -f /etc/systemd/system/sing-box.service ]] || [[ -f /etc/init.d/sing-box ]]; then
+    # Remove Xray directly without downloading/running any remote uninstall script.
+    rm -f -- "$XRAY_BIN" "${XRAY_BIN}".bak-*
+    rm -f -- "$XRAY_CONF"
+    rm -rf -- "$(dirname "$XRAY_CONF")" /usr/local/share/xray /var/log/xray
+    rm -f -- /etc/systemd/system/xray.service /etc/systemd/system/xray@.service /etc/init.d/xray
+    rm -rf -- /etc/systemd/system/xray.service.d
+
+    # Remove sing-box (AnyTLS / Hysteria2) binary, backups, config, and unit files.
+    if [[ -f "$SINGBOX_BIN" ]] || [[ -d "$SINGBOX_DIR" ]] || [[ -f /etc/systemd/system/sing-box.service ]] || [[ -f /etc/init.d/sing-box ]]; then
         service_stop "$SINGBOX_SERVICE"
         service_disable "$SINGBOX_SERVICE"
-        rm -f "$SINGBOX_BIN"
-        rm -rf "$SINGBOX_DIR"
-        rm -f /etc/systemd/system/sing-box.service /etc/init.d/sing-box
-        rm -f /var/log/sing-box.log
-        systemctl daemon-reload 2>/dev/null || true
+        rm -f -- "$SINGBOX_BIN" "${SINGBOX_BIN}".bak-*
+        rm -rf -- "$SINGBOX_DIR"
+        rm -f -- /etc/systemd/system/sing-box.service /etc/init.d/sing-box /var/log/sing-box.log
+        rm -rf -- /etc/systemd/system/sing-box.service.d
     fi
+
+    # Remove geodata helper and scheduled cron job.
+    rm -f -- "$GEODATA_HELPER"
+    if command -v crontab &>/dev/null; then
+        local existing_cron filtered_cron
+        if existing_cron=$(crontab -l 2>/dev/null); then
+            filtered_cron=$(printf '%s\n' "$existing_cron" | grep -vF "$GEODATA_CRON_MARKER" || true)
+            if [[ "$filtered_cron" != "$existing_cron" ]]; then
+                printf '%s\n' "$filtered_cron" | crontab - 2>/dev/null || true
+            fi
+        fi
+    fi
+
+    # Remove standalone tool wrappers installed by install_standalone_tools.
+    local tool_name
+    for tool_name in xray-info xray-ports xray-logs xray-bbr xray-swap xray-warp xray-f2b xray-timesync; do
+        rm -f -- "/usr/local/bin/${tool_name}"
+    done
+
+    # Clean up proxy-hub state, node configs, cache, key, and metadata directories.
+    rm -f -- "$LANG_FILE" "$NETSTACK_FILE" "$CACHE_FILE" "$ENCRYPTION_KEY_FILE" "$UPGRADE_STATE_FILE" "$XRAY_RESTART_CONF"
+    rm -rf -- "$NODES_DIR" "$SERVICE_HARDENING_STATE_DIR"
+    rmdir -- "$(dirname "$XRAY_RESTART_CONF")" 2>/dev/null || true
+    systemctl daemon-reload 2>/dev/null || true
 
     log_info "$(msg uninstall_complete)"
 }
@@ -1120,6 +1265,22 @@ cmd_health() {
             fi
         fi
 
+        if [[ "$n_protocol_type" == "shadowsocks" ]] && [[ -n "$n_port" ]]; then
+            if ss -lnt 2>/dev/null | grep -qE ":${n_port}([[:space:]]|$)"; then
+                echo -e "    ${GREEN}✓${NC} Shadowsocks TCP port $n_port is listening"
+            else
+                echo -e "    ${RED}✗${NC} Shadowsocks TCP port $n_port is not listening"
+                all_ok=false
+            fi
+            if ss -lnu 2>/dev/null | grep -qE ":${n_port}([[:space:]]|$)"; then
+                echo -e "    ${GREEN}✓${NC} Shadowsocks UDP port $n_port is listening"
+            else
+                echo -e "    ${RED}✗${NC} Shadowsocks UDP port $n_port is not listening"
+                all_ok=false
+            fi
+            continue
+        fi
+
         if [[ "$n_protocol_type" == "hysteria2" ]] && [[ -n "$n_port" ]]; then
             if ss -lnu 2>/dev/null | grep -qE ":${n_port}([[:space:]]|$)"; then
                 echo -e "    ${GREEN}✓${NC} Hysteria2 UDP port $n_port is listening"
@@ -1130,11 +1291,19 @@ cmd_health() {
             continue
         fi
 
-        # 测试 SNI 连接
-        if [[ -n "$n_sni" ]] && timeout 3 openssl s_client -connect "${n_sni}:443" -servername "$n_sni" </dev/null &>/dev/null; then
-            echo -e "    ${GREEN}✓${NC} SNI ($n_sni) is reachable"
-        elif [[ -n "$n_sni" ]]; then
-            echo -e "    ${YELLOW}!${NC} SNI ($n_sni) connection timeout"
+        # Probe SNI respecting the configured network stack and TLS 1.3 support.
+        if [[ -n "$n_sni" ]]; then
+            local health_family_flag health_tls_flag
+            local -a health_probe_args=()
+            health_family_flag=$(netstack_openssl_family)
+            [[ -n "$health_family_flag" ]] && health_probe_args+=("$health_family_flag")
+            health_tls_flag=$(sni_tls13_flag)
+            [[ -n "$health_tls_flag" ]] && health_probe_args+=("$health_tls_flag")
+            if timeout 3 openssl s_client ${health_probe_args[@]+"${health_probe_args[@]}"} -connect "${n_sni}:443" -servername "$n_sni" </dev/null &>/dev/null; then
+                echo -e "    ${GREEN}✓${NC} SNI ($n_sni) is reachable"
+            else
+                echo -e "    ${YELLOW}!${NC} SNI ($n_sni) connection timeout"
+            fi
         fi
     done
 
@@ -1308,6 +1477,7 @@ netstack_apply() {
         log_error "$(msg netstack_apply_failed)"
         return 1
     fi
+    rm -f -- "$CACHE_FILE" 2>/dev/null || true
 
     # 还没有任何节点时没有配置可重建，保存即可。
     if [[ "$(count_nodes)" -eq 0 ]]; then
