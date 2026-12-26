@@ -218,4 +218,25 @@ if singbox_sync; then
 fi
 SCENARIO
 
+run_scenario install-ipstack-rollback <<'SCENARIO'
+load_modules
+is_root() { return 0; }
+install_deps() { :; }
+netstack_save "dual"
+printf '# timestamp: %s\nwww.example.com 25\n' "$(date +%s)" >"$CACHE_FILE"
+
+# Invalid node name fails mid-install; previous netstack must be restored.
+if ipstack=v6 name='bad name!' cmd_install; then
+    fail "cmd_install should fail on invalid node name"
+fi
+assert_eq "dual" "$(netstack_mode)" "failed cmd_install restores previous netstack mode"
+assert_not_exists "$CACHE_FILE" "netstack change clears stale SNI cache"
+
+# netstack_apply clears stale SNI cache when changing mode.
+printf '# timestamp: %s\nwww.example.com 25\n' "$(date +%s)" >"$CACHE_FILE"
+netstack_apply "v4"
+assert_eq "v4" "$(netstack_mode)" "netstack_apply switches to v4"
+assert_not_exists "$CACHE_FILE" "netstack_apply clears stale SNI cache"
+SCENARIO
+
 echo "All audit-fix contract tests passed."

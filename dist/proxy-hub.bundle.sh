@@ -8397,25 +8397,44 @@ cmd_install() {
         return 1
     fi
 
-    log_info "$(msg installing)"
-
-    # 清空上一次操作残留的节点变量。这些是进程级全局量：同一次菜单会话里连续安装
-    # 或先查看再安装时，未重置的字段会把上一个节点的 UUID/密钥/端口带进新节点的 .env。
-    reset_node_state
-
-    # 网络栈（可选 ipstack=dual|v4|v6）。必须在 SNI 测速与 IP 探测之前落盘：
-    # 两者都按当前设置限定协议族，之后的 write_config 也要用它决定监听地址与出站。
+    # Persist optional ipstack=dual|v4|v6 before SNI probing and IP detection,
+    # and restore the previous mode if installation fails before completion.
+    local prev_stack="" stack_changed=0
     if [[ -n "${ipstack:-}" ]]; then
         local requested_stack
         if ! requested_stack=$(netstack_normalize "$ipstack"); then
             log_error "Invalid ipstack value: $ipstack (expected dual, v4, or v6)"
             return 1
         fi
-        if ! netstack_save "$requested_stack"; then
-            log_error "Failed to persist network stack setting"
-            return 1
+        prev_stack=$(netstack_mode)
+        if [[ "$requested_stack" != "$prev_stack" ]]; then
+            if ! netstack_save "$requested_stack"; then
+                log_error "Failed to persist network stack setting"
+                return 1
+            fi
+            stack_changed=1
+            rm -f -- "$CACHE_FILE" 2>/dev/null || true
         fi
     fi
+
+    if ! _cmd_install_body "$@"; then
+        if ((stack_changed == 1)); then
+            netstack_save "$prev_stack" >/dev/null 2>&1 || \
+                log_error "Failed to restore previous network stack setting"
+            rm -f -- "$CACHE_FILE" 2>/dev/null || true
+        fi
+        return 1
+    fi
+    return 0
+}
+
+_cmd_install_body() {
+    log_info "$(msg installing)"
+
+    # 清空上一次操作残留的节点变量。这些是进程级全局量：同一次菜单会话里连续安装
+    # 或先查看再安装时，未重置的字段会把上一个节点的 UUID/密钥/端口带进新节点的 .env。
+    reset_node_state
+
     log_info "Network stack: $(netstack_label "$(netstack_mode)")"
 
     # 仅安装通用依赖（curl/tar/jq/qrencode/openssl 等）。
@@ -9594,6 +9613,7 @@ netstack_apply() {
         log_error "$(msg netstack_apply_failed)"
         return 1
     fi
+    rm -f -- "$CACHE_FILE" 2>/dev/null || true
 
     # 还没有任何节点时没有配置可重建，保存即可。
     if [[ "$(count_nodes)" -eq 0 ]]; then
@@ -14114,7 +14134,7 @@ case "${1:-}" in
 esac
 # proxy-hub-bundle-manifest-v1
 # header-bytes=536 header-sha256=3df1cad78a529b3a24d9a027c1dd8ca2941af51a0933a381cc6cefb6b0453533
-# body-bytes=588937 body-sha256=7383b93c26358f8c0558c017cb01534651a151b94cc697e5785d6445563c13f3
-# build-id=7383b93c26358f8c0558c017cb01534651a151b94cc697e5785d6445563c13f3
+# body-bytes=589518 body-sha256=67a7132174947a363d008bd2114a87a9977935cfdc9ae7e10f0e1ef7ae3375e0
+# build-id=67a7132174947a363d008bd2114a87a9977935cfdc9ae7e10f0e1ef7ae3375e0
 # module-count=11
 # proxy-hub-bundle-end-v1
