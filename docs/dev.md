@@ -50,10 +50,10 @@ proxy-hub.sh (loader)
 定义的高编号模块；模块之间仍共享一个 Bash 进程和全局命名空间。
 
 模块数量与单模块行数都有结构测试把关（`lib/` 顶层不超过 12 个文件，每个模块少于
-1500 行），而 `10_`、`15_` 已贴近上限。因此新功能按"哪里还有空间且运行期才被调用"
-落位，文件名不再完全覆盖其职责——`60_` 与 `80_` 的职责以上表为准。`cmd_install`
-（`50_`）在运行期调用 `60_`、`80_` 中的函数是允许的：禁止的只是 source 阶段的反向
-调用。测试若只 source 到 `50_` 又要驱动真实的 `cmd_install`，需要一并 source `60_`。
+1800 行）。新功能按职责与模块余量落位，文件名不再完全覆盖其职责——`60_` 与 `80_`
+的职责以上表为准。`cmd_install`（`50_`）在运行期调用 `60_`、`80_` 中的函数是允许的：
+禁止的只是 source 阶段的反向调用。测试若只 source 到 `50_` 又要驱动真实的
+`cmd_install`，需要一并 source `60_`。
 
 ## 四分支语义移植设计
 
@@ -600,8 +600,9 @@ bash tests/test_firewall_protocols.sh
 bash tests/test_netstack.sh
 bash tests/test_protocol_refresh.sh
 bash tests/test_upgrade.sh
-bash tests/test_xray_release.sh
-bash tests/test_xray_transaction.sh
+bash tests/test_audit_fixes.sh
+sudo bash tests/test_xray_release.sh
+sudo bash tests/test_xray_transaction.sh
 git diff --check
 ```
 
@@ -610,10 +611,9 @@ git diff --check
 还会经过 `xray run -test` 与 `sing-box check`；未设置时这部分断言被跳过并在输出中
 注明。涉及协议字段的改动应当带着真实内核跑一次——字段名写错在 jq 层面是看不出来的。
 
-协议刷新对历史基线的差异集中在 `tests/fixtures/protocol-refresh.patch` 一个累计补丁
-里；其后的配置加密修复记在 `tests/fixtures/config-encryption.patch`，再之后的改动记在
-`tests/fixtures/refresh-followups.patch`。三者都由 `diff -U0` 对"基线加排在它前面的
-全部补丁"与当前 bundle 正文生成，顺序即应用顺序。
+历史单体基线的累计 `.patch` 链已在 2026-12-26 退役；当前结构完整性由 `test_structure.sh`
+直接校验模块语法、行数上限、manifest 顺序与 SHA-256、确定性构建、并发发布锁以及
+bundle trailer 分段摘要，并由 `.github/workflows/ci.yml` 在每次 push / PR 上全量运行。
 
 构建器与 loader 使用相同的安全临时父目录规则，并在发布 manifest/dist 以及递归
 清理前重新核对 staging 目录的 owner 与 device/inode identity；同路径被替换时

@@ -1,5 +1,28 @@
 # 变更记录
 
+## 2026-12-26 — 全面审查修复、结构债务清理与 CI 接入
+
+对全仓 11 个模块、loader 与测试套进行系统审查并按细粒度提交逐项修复：
+
+- **结构与测试基础设施**：退役 10 层 9,200+ 行历史单体基线 `.patch` 链，单模块行数上限调整为 1800 行，并新增 `.github/workflows/ci.yml` 在 push / PR 上运行语法检查、bundle 一致性校验与全量沙箱测试。
+- **Loader 与 Xray 事务回归修复**：
+  - `proxy-hub.sh` 被 `source` 调用时保存并恢复调用方的 `HUP` trap（修复 `test_loader.sh` 回归）。
+  - `xray_preserve_transaction_target` 适配 GNU coreutils >= 9.3 下 `mv -n` 目标冲突返回非零的行为，正确置位 `XRAY_RECOVERY_EXTERNAL_CONFLICT=1`（修复 `test_xray_transaction.sh`）。
+- **配置读写与安全性**：
+  - `safe_read_config_value` 白名单补齐 `~`（与 `validate_hy2_password` 对齐），`safe_load_node_config` 补读 `ANYTLS_PADDING_B64`。
+  - `encrypt_value` / `decrypt_value` 改为 `openssl -pass file:<keyfile>` 并在 `umask 077` 下创建密钥文件，避免密钥出现在 `/proc/<pid>/cmdline`。
+  - `write_config` / `write_singbox_config` 改为同目录临时文件渲染校验后再原子 `mv -f` 替换线上配置；`validate_xray_config` 优先使用 `xray run -test -config` 并兼容旧版 `-test`。
+  - `singbox_sync` 在剩余 0 节点时不再吞掉 `hy2_hop_sync` 失败。
+- **安装、编辑、端口、日志、卸载与升级加固**：
+  - `cmd_install` 中 `ipstack=` 变更在安装失败时回滚至原网络栈并清理过期的 SNI 缓存；`save_latency_cache`/`load_latency_cache` 按网络栈隔离；并行 SNI 测速改为等待 worker PID 并对自定义域名去重，避免重复域名死循环。
+  - `gen_anytls_password` 增加 URI/配置安全字符校验；`swap_create` 校验正整数与合法范围。
+  - `cmd_edit` 修改前快照 `.env` 与自签名证书，任一步失败自动回滚；Xray 编辑路径补齐 `service_is_active` 健康检查，ACME 节点修改 SNI 经 `apply_hy2_acme_domain` 校验，UDP 端口变更校验跳跃范围冲突。
+  - `cmd_list` 解密敏感字段展示、`cmd_status` 支持 `xhttp`/`both` 端口、`cmd_health` 补齐 Shadowsocks TCP+UDP 监听检查与协议族/TLS 1.3 SNI 探测；`show_menu` 按双内核运行状态显示指示灯，`main_menu`/`cmd_tools` 在 `set -e` 下捕获命令非零退出并修正工具菜单序号。
+  - `cmd_ports` 改写为多协议按节点安全改端口并保留 SSH 事务回滚；`cmd_logs` 新增 `sing-box` 日志查看；`install_standalone_tools` 指向 `proxy-hub.sh` / `proxy-hub`。
+  - `cmd_uninstall` 移除未校验远程卸载脚本下载，改为本地彻底清理二进制、备份、state、cron、wrapper 与缓存；`singbox_install_release` 回滚改用 `mktemp` 暂存；`upgrade_apply` 清除固定版本环境变量覆盖并尊重服务加固 `.skip` 标记。
+
+验证方式：新增 `tests/test_audit_fixes.sh`，并全量通过全部 13 个测试套与 `git diff --check`。
+
 ## 2026-12-10 — SNI 测速全部失败时不再无声退出
 
 移植 7 月留在 `claude/vless-tcp-reality-panel-2uz461` 分支上、一直没有合并的修复。
