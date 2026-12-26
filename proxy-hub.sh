@@ -603,6 +603,10 @@ __phb_open_verified_runtime || {
 __phb_cleanup_tmp || true
 trap - EXIT INT TERM
 
+__phb_caller_hup=$(trap -p HUP || true)
+__phb_is_sourced=0
+[[ "${BASH_SOURCE[0]}" != "$0" ]] && __phb_is_sourced=1
+
 unset __phb_modules __phb_tmp_root __phb_tmp_root_id __phb_tmp_signal_pending __phb_tmp_parent __phb_runtime_file
 unset __phb_expected_runtime_bytes __phb_expected_runtime_sha
 unset __phb_entry_file __phb_local_root __phb_expected_header_bytes __phb_expected_header_sha
@@ -615,4 +619,12 @@ source "/dev/fd/$__phb_runtime_fd" "$@"
 __phb_return_status=$?
 exec {__phb_runtime_fd}<&- 2>/dev/null || true
 unset __phb_runtime_fd
+if ((__phb_is_sourced == 1)); then
+    if [[ -n "$__phb_caller_hup" ]]; then
+        eval "$__phb_caller_hup"
+    else
+        trap - HUP
+    fi
+fi
+unset __phb_caller_hup __phb_is_sourced
 return "$__phb_return_status" 2>/dev/null || exit "$__phb_return_status"
