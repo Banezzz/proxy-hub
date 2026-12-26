@@ -6462,6 +6462,7 @@ save_latency_cache() {
     local -n cache_map=$1
     {
         echo "# timestamp: $(date +%s)"
+        echo "# netstack: $(netstack_mode)"
         for domain in "${!cache_map[@]}"; do
             echo "$domain ${cache_map[$domain]}"
         done
@@ -6475,6 +6476,13 @@ load_latency_cache() {
 
     # 检查缓存文件是否存在
     if [[ ! -f "$CACHE_FILE" ]]; then
+        return 1
+    fi
+
+    # Reject caches generated under a different network stack mode.
+    local cached_stack
+    cached_stack=$(grep "^# netstack:" "$CACHE_FILE" 2>/dev/null | awk '{print $3}')
+    if [[ "$cached_stack" != "$(netstack_mode)" ]]; then
         return 1
     fi
 
@@ -6679,6 +6687,7 @@ test_domains_parallel() {
 
     # 并行执行测试
     local running=0
+    local -a worker_pids=()
     for domain in "${SNI_LIST[@]}"; do
         # 控制并发数
         while [[ $running -ge $max_jobs ]]; do
@@ -6688,18 +6697,14 @@ test_domains_parallel() {
 
         # 启动后台任务
         test_domain_to_file "$domain" "$result_dir" &
+        worker_pids+=($!)
         running=$((running + 1))
     done
 
-    # 等待所有测试任务完成（不等待进度显示进程）
-    # 通过检查结果文件数量来判断是否完成
-    while true; do
-        local completed
-        completed=$(find "$result_dir" -maxdepth 1 -type f ! -name '.in_progress' 2>/dev/null | wc -l)
-        if [[ "$completed" -ge "$total" ]]; then
-            break
-        fi
-        sleep 0.2
+    # Wait on worker PIDs directly so duplicate domains or probe errors cannot hang.
+    local pid
+    for pid in "${worker_pids[@]}"; do
+        wait "$pid" 2>/dev/null || true
     done
 
     # 停止进度显示（先删除 flag 让进程退出）
@@ -6772,6 +6777,7 @@ test_domains_parallel_verbose() {
 
     # 并行执行测试
     local running=0
+    local -a worker_pids=()
     for domain in "${SNI_LIST[@]}"; do
         # 控制并发数
         while [[ $running -ge $max_jobs ]]; do
@@ -6781,17 +6787,14 @@ test_domains_parallel_verbose() {
 
         # 启动后台任务
         test_domain_to_file "$domain" "$result_dir" &
+        worker_pids+=($!)
         running=$((running + 1))
     done
 
-    # 等待所有测试任务完成（不等待进度显示进程）
-    while true; do
-        local completed
-        completed=$(find "$result_dir" -maxdepth 1 -type f ! -name '.in_progress' 2>/dev/null | wc -l)
-        if [[ "$completed" -ge "$total" ]]; then
-            break
-        fi
-        sleep 0.2
+    # Wait on worker PIDs directly so duplicate domains or probe errors cannot hang.
+    local pid
+    for pid in "${worker_pids[@]}"; do
+        wait "$pid" 2>/dev/null || true
     done
 
     # 停止进度显示（先删除 flag 让进程退出）
@@ -6893,15 +6896,19 @@ _run_custom_sni_test() {
     local raw
     read -r raw </dev/tty
 
-    # 按逗号分隔解析，逐个清洗并校验域名格式
+    # 按逗号分隔解析，逐个清洗、去重并校验域名格式
     local -a parts=() domains=()
+    local -A seen_domains=()
     IFS=',' read -ra parts <<< "$raw"
     local part
     for part in "${parts[@]}"; do
         part=$(echo "$part" | sed 's#^https\?://##; s#/.*$##' | tr -d '[:space:]')
         [[ -n "$part" ]] || continue
         if [[ "$part" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$ ]]; then
-            domains+=("$part")
+            if [[ -z "${seen_domains[$part]:-}" ]]; then
+                seen_domains["$part"]=1
+                domains+=("$part")
+            fi
         else
             log_warn "$(msg sni_invalid_format): $part"
         fi
@@ -7083,13 +7090,15 @@ prompt_custom_sni() {
             log_info "$(msg sni_custom_set): ${SNI}"
             warn_discouraged_reality_target "$SNI"
 
-            # 可选：测试自定义域名连通性（同样按所选网络栈限定协议族）
-            local custom_family_flag
-            local -a custom_family=()
+            # 可选：测试自定义域名连通性（同样按所选网络栈与 TLS 1.3 支持限定）
+            local custom_family_flag custom_tls_flag
+            local -a custom_probe_args=()
             custom_family_flag=$(netstack_openssl_family)
-            [[ -n "$custom_family_flag" ]] && custom_family=("$custom_family_flag")
+            [[ -n "$custom_family_flag" ]] && custom_probe_args+=("$custom_family_flag")
+            custom_tls_flag=$(sni_tls13_flag)
+            [[ -n "$custom_tls_flag" ]] && custom_probe_args+=("$custom_tls_flag")
             echo -e "  ${CYAN}$(msg sni_testing_custom)...${NC}" >/dev/tty
-            if timeout 3 openssl s_client ${custom_family[@]+"${custom_family[@]}"} -connect "${SNI}:443" -servername "$SNI" </dev/null &>/dev/null; then
+            if timeout 3 openssl s_client ${custom_probe_args[@]+"${custom_probe_args[@]}"} -connect "${SNI}:443" -servername "$SNI" </dev/null &>/dev/null; then
                 log_info "$(msg sni_custom_ok)"
             else
                 log_warn "$(msg sni_custom_unreachable)"
@@ -14134,7 +14143,7 @@ case "${1:-}" in
 esac
 # proxy-hub-bundle-manifest-v1
 # header-bytes=536 header-sha256=3df1cad78a529b3a24d9a027c1dd8ca2941af51a0933a381cc6cefb6b0453533
-# body-bytes=589518 body-sha256=67a7132174947a363d008bd2114a87a9977935cfdc9ae7e10f0e1ef7ae3375e0
-# build-id=67a7132174947a363d008bd2114a87a9977935cfdc9ae7e10f0e1ef7ae3375e0
+# body-bytes=589927 body-sha256=449cffaf27639427977ee4d9f949e2a126865370d77834907db592befb81b6f7
+# build-id=449cffaf27639427977ee4d9f949e2a126865370d77834907db592befb81b6f7
 # module-count=11
 # proxy-hub-bundle-end-v1

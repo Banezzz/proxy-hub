@@ -239,4 +239,34 @@ assert_eq "v4" "$(netstack_mode)" "netstack_apply switches to v4"
 assert_not_exists "$CACHE_FILE" "netstack_apply clears stale SNI cache"
 SCENARIO
 
+run_scenario sni-cache-netstack-and-duplicates <<'SCENARIO'
+load_modules
+
+# 1. Cache tagged with v4 must not load when mode is v6.
+netstack_save "v4"
+declare -A save_map=(["example.com"]=42)
+save_latency_cache save_map
+
+declare -A loaded_v4=()
+load_latency_cache loaded_v4
+assert_eq "42" "${loaded_v4[example.com]:-}" "cache loads under matching netstack mode"
+
+netstack_save "v6"
+declare -A loaded_v6=()
+if load_latency_cache loaded_v6; then
+    fail "load_latency_cache should reject cache from a different netstack mode"
+fi
+
+# 2. Duplicate domains in SNI_LIST must finish promptly instead of looping forever.
+test_domain_to_file() {
+    local domain="$1" dir="$2"
+    printf '18\n' > "${dir}/${domain}"
+}
+SNI_LIST=("dup.example.com" "dup.example.com" "other.example.com")
+declare -A dup_lat=()
+test_domains_parallel dup_lat
+assert_eq "18" "${dup_lat[dup.example.com]:-}" "duplicate domain result recorded without hanging"
+assert_eq "18" "${dup_lat[other.example.com]:-}" "distinct domain result recorded"
+SCENARIO
+
 echo "All audit-fix contract tests passed."
