@@ -269,4 +269,30 @@ assert_eq "18" "${dup_lat[dup.example.com]:-}" "duplicate domain result recorded
 assert_eq "18" "${dup_lat[other.example.com]:-}" "distinct domain result recorded"
 SCENARIO
 
+run_scenario input-validation-anytls-and-swap <<'SCENARIO'
+load_modules
+
+# AnyTLS password validation rejects short or URI/config-unsafe characters.
+if atpwd="short" gen_anytls_password; then
+    fail "gen_anytls_password should reject password shorter than 8 chars"
+fi
+if atpwd="bad@pass#word!" gen_anytls_password; then
+    fail "gen_anytls_password should reject URI/config-unsafe characters"
+fi
+atpwd="Valid_Pass~2026" gen_anytls_password
+assert_eq "Valid_Pass~2026" "$ANYTLS_PASSWORD" "gen_anytls_password accepts valid URI-safe password"
+
+# swap_create rejects non-numeric and out-of-range sizes before running swapoff/fallocate.
+swapoff() { fail "swapoff should not be called for invalid swap size"; }
+if printf 'abc\n' | swap_create; then
+    fail "swap_create should reject non-numeric input"
+fi
+if printf '0\n' | swap_create; then
+    fail "swap_create should reject zero size"
+fi
+if printf '999999\n' | swap_create; then
+    fail "swap_create should reject oversized swap"
+fi
+SCENARIO
+
 echo "All audit-fix contract tests passed."

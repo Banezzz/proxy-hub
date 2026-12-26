@@ -6210,9 +6210,20 @@ apply_extra_short_ids() {
     log_info "$(t2 "附加 shortId" "Extra short IDs"): ${EXTRA_SHORT_IDS//:/, }"
 }
 
+# AnyTLS authentication is embedded in config and URI output; restrict it to
+# the URI-unreserved, config-safe charset.
+validate_anytls_password() {
+    [[ "$1" =~ ^[a-zA-Z0-9._~-]{8,128}$ ]]
+}
+
 # 生成 AnyTLS 密码（32 个十六进制字符 = 128-bit，URI 安全，无需百分号编码）
 gen_anytls_password() {
-    ANYTLS_PASSWORD="${atpwd:-$(openssl rand -hex 16)}"
+    local candidate="${atpwd:-$(openssl rand -hex 16)}"
+    if ! validate_anytls_password "$candidate"; then
+        log_error "AnyTLS password must be 8-128 URI-safe characters (A-Z, a-z, 0-9, . _ ~ -)"
+        return 1
+    fi
+    ANYTLS_PASSWORD="$candidate"
     log_info "AnyTLS 密码已生成"
 }
 
@@ -8584,7 +8595,7 @@ _cmd_install_body() {
         choose_ports
 
         # 生成密码与随机化 padding scheme
-        gen_anytls_password
+        gen_anytls_password || return 1
         ANYTLS_PADDING_B64="$(gen_anytls_padding | base64 -w0)"
         log_info "已生成随机化 AnyTLS padding scheme"
 
@@ -9162,6 +9173,7 @@ cmd_edit() {
                 log_info "密码已重新生成"
                 changed=true ;;
             anytls:3|anytls_reality:3)
+                unset atpwd
                 gen_anytls_password
                 changed=true ;;
             hysteria2:3)
@@ -10775,12 +10787,17 @@ swap_create() {
     read -r size
     size=${size:-1024}
 
+    if ! [[ "$size" =~ ^[1-9][0-9]*$ ]] || (( size < 64 || size > 65536 )); then
+        log_error "Invalid swap size: must be an integer between 64 and 65536 MB"
+        return 1
+    fi
+
     log_info "Creating ${size}MB swap..."
     swapoff /swapfile 2>/dev/null || true
     rm -f /swapfile
 
-    if ! fallocate -l ${size}M /swapfile 2>/dev/null; then
-        dd if=/dev/zero of=/swapfile bs=1M count=$size status=progress
+    if ! fallocate -l "${size}M" /swapfile 2>/dev/null; then
+        dd if=/dev/zero of=/swapfile bs=1M count="$size" status=progress
     fi
     chmod 600 /swapfile
     mkswap /swapfile >/dev/null
@@ -14143,7 +14160,7 @@ case "${1:-}" in
 esac
 # proxy-hub-bundle-manifest-v1
 # header-bytes=536 header-sha256=3df1cad78a529b3a24d9a027c1dd8ca2941af51a0933a381cc6cefb6b0453533
-# body-bytes=589927 body-sha256=449cffaf27639427977ee4d9f949e2a126865370d77834907db592befb81b6f7
-# build-id=449cffaf27639427977ee4d9f949e2a126865370d77834907db592befb81b6f7
+# body-bytes=590559 body-sha256=a540b0d8d2985a551928f495c5c37102d1a7efe45681df7d6649f62776f69da1
+# build-id=a540b0d8d2985a551928f495c5c37102d1a7efe45681df7d6649f62776f69da1
 # module-count=11
 # proxy-hub-bundle-end-v1

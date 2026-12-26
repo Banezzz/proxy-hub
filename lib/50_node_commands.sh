@@ -289,7 +289,7 @@ _cmd_install_body() {
         choose_ports
 
         # 生成密码与随机化 padding scheme
-        gen_anytls_password
+        gen_anytls_password || return 1
         ANYTLS_PADDING_B64="$(gen_anytls_padding | base64 -w0)"
         log_info "已生成随机化 AnyTLS padding scheme"
 
@@ -867,6 +867,7 @@ cmd_edit() {
                 log_info "密码已重新生成"
                 changed=true ;;
             anytls:3|anytls_reality:3)
+                unset atpwd
                 gen_anytls_password
                 changed=true ;;
             hysteria2:3)

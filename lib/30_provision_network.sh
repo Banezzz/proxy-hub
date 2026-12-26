@@ -446,9 +446,20 @@ apply_extra_short_ids() {
     log_info "$(t2 "附加 shortId" "Extra short IDs"): ${EXTRA_SHORT_IDS//:/, }"
 }
 
+# AnyTLS authentication is embedded in config and URI output; restrict it to
+# the URI-unreserved, config-safe charset.
+validate_anytls_password() {
+    [[ "$1" =~ ^[a-zA-Z0-9._~-]{8,128}$ ]]
+}
+
 # 生成 AnyTLS 密码（32 个十六进制字符 = 128-bit，URI 安全，无需百分号编码）
 gen_anytls_password() {
-    ANYTLS_PASSWORD="${atpwd:-$(openssl rand -hex 16)}"
+    local candidate="${atpwd:-$(openssl rand -hex 16)}"
+    if ! validate_anytls_password "$candidate"; then
+        log_error "AnyTLS password must be 8-128 URI-safe characters (A-Z, a-z, 0-9, . _ ~ -)"
+        return 1
+    fi
+    ANYTLS_PASSWORD="$candidate"
     log_info "AnyTLS 密码已生成"
 }
 

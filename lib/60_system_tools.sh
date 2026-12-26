@@ -1067,12 +1067,17 @@ swap_create() {
     read -r size
     size=${size:-1024}
 
+    if ! [[ "$size" =~ ^[1-9][0-9]*$ ]] || (( size < 64 || size > 65536 )); then
+        log_error "Invalid swap size: must be an integer between 64 and 65536 MB"
+        return 1
+    fi
+
     log_info "Creating ${size}MB swap..."
     swapoff /swapfile 2>/dev/null || true
     rm -f /swapfile
 
-    if ! fallocate -l ${size}M /swapfile 2>/dev/null; then
-        dd if=/dev/zero of=/swapfile bs=1M count=$size status=progress
+    if ! fallocate -l "${size}M" /swapfile 2>/dev/null; then
+        dd if=/dev/zero of=/swapfile bs=1M count="$size" status=progress
     fi
     chmod 600 /swapfile
     mkswap /swapfile >/dev/null
