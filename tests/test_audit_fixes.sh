@@ -508,4 +508,22 @@ assert_contains "$logs_out" "sing-box" "cmd_logs menu includes sing-box"
 assert_contains "$logs_out" "journal:-u sing-box" "cmd_logs reads sing-box journal"
 SCENARIO
 
+run_scenario standalone-tools-dispatch <<'SCENARIO'
+load_modules
+
+cat >/srv/root/proxy-hub.sh <<'EOF'
+#!/usr/bin/env bash
+printf 'DISPATCH:%s\n' "$*"
+EOF
+chmod 755 /srv/root/proxy-hub.sh
+
+install_standalone_tools /srv/tools-bin /srv/root/proxy-hub.sh
+assert_eq "DISPATCH:info" "$(/srv/tools-bin/xray-info)" "xray-info dispatches to proxy-hub.sh info"
+assert_eq "DISPATCH:ports" "$(/srv/tools-bin/xray-ports)" "xray-ports dispatches to proxy-hub.sh ports"
+assert_eq "DISPATCH:logs" "$(/srv/tools-bin/xray-logs)" "xray-logs dispatches to proxy-hub.sh logs"
+assert_eq "DISPATCH:fail2ban" "$(/srv/tools-bin/xray-f2b)" "xray-f2b dispatches to proxy-hub.sh fail2ban"
+assert_eq "DISPATCH:timesync" "$(/srv/tools-bin/xray-timesync)" "xray-timesync dispatches to proxy-hub.sh timesync"
+[[ -L /srv/tools-bin/proxy-hub ]] || fail "proxy-hub symlink should be created"
+SCENARIO
+
 echo "All audit-fix contract tests passed."

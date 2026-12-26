@@ -12341,141 +12341,62 @@ cmd_logs() {
 # ============== 独立工具安装 ==============
 
 install_standalone_tools() {
-    local bin_dir="/usr/local/bin"
+    local bin_dir="${1:-/usr/local/bin}"
+    local default_script="${2:-/root/proxy-hub.sh}"
+    local entry_script=""
+
+    if [[ -f "${0:-}" && "$(basename -- "$0")" == "proxy-hub.sh" ]]; then
+        entry_script=$(cd -- "$(dirname -- "$0")" && pwd -P)/proxy-hub.sh
+    elif [[ -f "$default_script" ]]; then
+        entry_script="$default_script"
+    fi
 
     echo -e "${BLUE}[INFO]${NC} 安装独立工具命令到 ${bin_dir}..."
+    mkdir -p "$bin_dir"
 
-    # 1. info 命令 - 显示节点信息
-    cat > "${bin_dir}/xray-info" << 'TOOLEOF'
-#!/bin/bash
-# Reality Vision - Info Tool
-SCRIPT_PATH="/root/reality_vision.sh"
-if [[ -f "$SCRIPT_PATH" ]]; then
-    bash "$SCRIPT_PATH" info
+    local pair cmd subcmd wrapper
+    local -a tool_map=(
+        "xray-info:info"
+        "xray-ports:ports"
+        "xray-logs:logs"
+        "xray-bbr:bbr"
+        "xray-swap:swap"
+        "xray-warp:warp"
+        "xray-f2b:fail2ban"
+        "xray-timesync:timesync"
+    )
+
+    for pair in "${tool_map[@]}"; do
+        cmd="${pair%%:*}"
+        subcmd="${pair#*:}"
+        wrapper="${bin_dir}/${cmd}"
+        {
+            printf '%s\n' '#!/usr/bin/env bash'
+            printf '# Proxy Hub - %s wrapper\n' "$subcmd"
+            printf 'RECORDED_SCRIPT=%q\n' "$entry_script"
+            printf 'DEFAULT_SCRIPT=%q\n' "$default_script"
+            printf 'SUBCMD=%q\n' "$subcmd"
+            cat <<'TOOLEOF'
+for candidate in "${PROXY_HUB_SCRIPT:-}" "$RECORDED_SCRIPT" "$DEFAULT_SCRIPT" "/root/proxy-hub.sh" "/root/reality_vision.sh"; do
+    if [[ -n "$candidate" && -f "$candidate" ]]; then
+        exec bash "$candidate" "$SUBCMD" "$@"
+    fi
+done
+if command -v proxy-hub &>/dev/null; then
+    exec proxy-hub "$SUBCMD" "$@"
 elif command -v reality-vision &>/dev/null; then
-    reality-vision info
+    exec reality-vision "$SUBCMD" "$@"
 else
-    echo "Reality Vision script not found"
+    echo "proxy-hub script not found (expected /root/proxy-hub.sh or proxy-hub in PATH)" >&2
     exit 1
 fi
 TOOLEOF
-    chmod +x "${bin_dir}/xray-info"
+        } > "$wrapper"
+        chmod +x "$wrapper"
+    done
 
-    # 2. ports 命令 - 端口管理
-    cat > "${bin_dir}/xray-ports" << 'TOOLEOF'
-#!/bin/bash
-# Reality Vision - Ports Tool
-SCRIPT_PATH="/root/reality_vision.sh"
-if [[ -f "$SCRIPT_PATH" ]]; then
-    bash "$SCRIPT_PATH" ports
-elif command -v reality-vision &>/dev/null; then
-    reality-vision ports
-else
-    echo "Reality Vision script not found"
-    exit 1
-fi
-TOOLEOF
-    chmod +x "${bin_dir}/xray-ports"
-
-    # 3. logs 命令 - 日志查看
-    cat > "${bin_dir}/xray-logs" << 'TOOLEOF'
-#!/bin/bash
-# Reality Vision - Logs Tool
-SCRIPT_PATH="/root/reality_vision.sh"
-if [[ -f "$SCRIPT_PATH" ]]; then
-    bash "$SCRIPT_PATH" logs
-elif command -v reality-vision &>/dev/null; then
-    reality-vision logs
-else
-    echo "Reality Vision script not found"
-    exit 1
-fi
-TOOLEOF
-    chmod +x "${bin_dir}/xray-logs"
-
-    # 4. bbr 命令
-    cat > "${bin_dir}/xray-bbr" << 'TOOLEOF'
-#!/bin/bash
-# Reality Vision - BBR Tool
-SCRIPT_PATH="/root/reality_vision.sh"
-if [[ -f "$SCRIPT_PATH" ]]; then
-    bash "$SCRIPT_PATH" bbr
-elif command -v reality-vision &>/dev/null; then
-    reality-vision bbr
-else
-    echo "Reality Vision script not found"
-    exit 1
-fi
-TOOLEOF
-    chmod +x "${bin_dir}/xray-bbr"
-
-    # 5. swap 命令
-    cat > "${bin_dir}/xray-swap" << 'TOOLEOF'
-#!/bin/bash
-# Reality Vision - Swap Tool
-SCRIPT_PATH="/root/reality_vision.sh"
-if [[ -f "$SCRIPT_PATH" ]]; then
-    bash "$SCRIPT_PATH" swap
-elif command -v reality-vision &>/dev/null; then
-    reality-vision swap
-else
-    echo "Reality Vision script not found"
-    exit 1
-fi
-TOOLEOF
-    chmod +x "${bin_dir}/xray-swap"
-
-    # 6. warp 命令
-    cat > "${bin_dir}/xray-warp" << 'TOOLEOF'
-#!/bin/bash
-# Reality Vision - WARP Tool
-SCRIPT_PATH="/root/reality_vision.sh"
-if [[ -f "$SCRIPT_PATH" ]]; then
-    bash "$SCRIPT_PATH" warp
-elif command -v reality-vision &>/dev/null; then
-    reality-vision warp
-else
-    echo "Reality Vision script not found"
-    exit 1
-fi
-TOOLEOF
-    chmod +x "${bin_dir}/xray-warp"
-
-    # 7. f2b 命令 - Fail2ban
-    cat > "${bin_dir}/xray-f2b" << 'TOOLEOF'
-#!/bin/bash
-# Reality Vision - Fail2ban Tool
-SCRIPT_PATH="/root/reality_vision.sh"
-if [[ -f "$SCRIPT_PATH" ]]; then
-    bash "$SCRIPT_PATH" fail2ban
-elif command -v reality-vision &>/dev/null; then
-    reality-vision fail2ban
-else
-    echo "Reality Vision script not found"
-    exit 1
-fi
-TOOLEOF
-    chmod +x "${bin_dir}/xray-f2b"
-
-    # 8. timesync 命令 - 时间同步
-    cat > "${bin_dir}/xray-timesync" << 'TOOLEOF'
-#!/bin/bash
-# Reality Vision - TimeSync Tool
-SCRIPT_PATH="/root/reality_vision.sh"
-if [[ -f "$SCRIPT_PATH" ]]; then
-    bash "$SCRIPT_PATH" timesync
-elif command -v reality-vision &>/dev/null; then
-    reality-vision timesync
-else
-    echo "Reality Vision script not found"
-    exit 1
-fi
-TOOLEOF
-    chmod +x "${bin_dir}/xray-timesync"
-
-    # 9. 主脚本链接
-    if [[ -f "/root/reality_vision.sh" ]]; then
-        ln -sf "/root/reality_vision.sh" "${bin_dir}/reality-vision" 2>/dev/null || true
+    if [[ -n "$entry_script" && -f "$entry_script" ]]; then
+        ln -sf "$entry_script" "${bin_dir}/proxy-hub" 2>/dev/null || true
     fi
 
     echo -e "${GREEN}[OK]${NC} 独立工具已安装！可用命令:"
@@ -14450,7 +14371,7 @@ case "${1:-}" in
 esac
 # proxy-hub-bundle-manifest-v1
 # header-bytes=536 header-sha256=3df1cad78a529b3a24d9a027c1dd8ca2941af51a0933a381cc6cefb6b0453533
-# body-bytes=604137 body-sha256=a1d15286d3ac24a5b2eb0b02886efad78e250c10d0c50fa7abbcacd08b833c63
-# build-id=a1d15286d3ac24a5b2eb0b02886efad78e250c10d0c50fa7abbcacd08b833c63
+# body-bytes=602533 body-sha256=c75c3ed8a4dad51bec488edb279a83d8beb767af57f0022783a075c5cf09d97e
+# build-id=c75c3ed8a4dad51bec488edb279a83d8beb767af57f0022783a075c5cf09d97e
 # module-count=11
 # proxy-hub-bundle-end-v1
