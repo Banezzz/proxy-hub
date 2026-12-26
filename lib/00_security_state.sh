@@ -365,10 +365,10 @@ safe_read_config_value() {
             v="${v%"${v##*[![:space:]]}"}"
 
             # Security: reject values containing dangerous characters
-            # Allow: alphanumeric, dash, underscore, dot, slash, colon, equals, plus, at, brackets
+            # Allow: alphanumeric, dash, underscore, dot, slash, colon, equals, plus, at, tilde, brackets
             # Reject: backticks, $, ;, |, &, newlines, etc.
             # Note: In POSIX regex, ] must be first if included, - must be last or first
-            if [[ "$v" =~ ^[]a-zA-Z0-9_./:=+@[-]*$ ]]; then
+            if [[ "$v" =~ ^[]a-zA-Z0-9_./:=+@~[-]*$ ]]; then
                 value="$v"
             else
                 # Log warning but don't fail (backward compat)

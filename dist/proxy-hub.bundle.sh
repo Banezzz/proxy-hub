@@ -381,10 +381,10 @@ safe_read_config_value() {
             v="${v%"${v##*[![:space:]]}"}"
 
             # Security: reject values containing dangerous characters
-            # Allow: alphanumeric, dash, underscore, dot, slash, colon, equals, plus, at, brackets
+            # Allow: alphanumeric, dash, underscore, dot, slash, colon, equals, plus, at, tilde, brackets
             # Reject: backticks, $, ;, |, &, newlines, etc.
             # Note: In POSIX regex, ] must be first if included, - must be last or first
-            if [[ "$v" =~ ^[]a-zA-Z0-9_./:=+@[-]*$ ]]; then
+            if [[ "$v" =~ ^[]a-zA-Z0-9_./:=+@~[-]*$ ]]; then
                 value="$v"
             else
                 # Log warning but don't fail (backward compat)
@@ -14088,7 +14088,7 @@ case "${1:-}" in
 esac
 # proxy-hub-bundle-manifest-v1
 # header-bytes=536 header-sha256=3df1cad78a529b3a24d9a027c1dd8ca2941af51a0933a381cc6cefb6b0453533
-# body-bytes=587992 body-sha256=ac9af845f7a72fb53428dcd15fbfdcf03b1b7692c13fa260edd1fb59120994f4
-# build-id=ac9af845f7a72fb53428dcd15fbfdcf03b1b7692c13fa260edd1fb59120994f4
+# body-bytes=588000 body-sha256=6f31cf56b3492cdcd51320acc23ccdcad4ccf8e910a13bc3c82f2deb5ce032f3
+# build-id=6f31cf56b3492cdcd51320acc23ccdcad4ccf8e910a13bc3c82f2deb5ce032f3
 # module-count=11
 # proxy-hub-bundle-end-v1
