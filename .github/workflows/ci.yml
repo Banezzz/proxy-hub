@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap jq openssl qrencode shellcheck
+
+      - name: Enable unprivileged user namespaces for bubblewrap
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
+
+      - name: Check Bash syntax and whitespace
+        run: |
+          bash -n proxy-hub.sh scripts/build-bundle.sh dist/proxy-hub.bundle.sh lib/*.sh tests/*.sh tests/lib/*.sh
+          git diff --check
+
+      - name: Verify generated manifest and bundle are up to date
+        run: |
+          bash scripts/build-bundle.sh
+          git diff --exit-code lib/manifest.sha256 dist/proxy-hub.bundle.sh
+
+      - name: Run sandboxed test suites
+        run: |
+          set -euo pipefail
+          for t in tests/test_*.sh; do
+            echo "::group::$t"
+            case "$t" in
+              tests/test_xray_release.sh|tests/test_xray_transaction.sh)
+                # These suites assert root ownership on / inside bwrap.
+                sudo bash "$t"
+                ;;
+              *)
+                bash "$t"
+                ;;
+            esac
+            echo "::endgroup::"
+          done
