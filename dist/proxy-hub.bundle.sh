@@ -8437,18 +8437,7 @@ cmd_install() {
         fi
     fi
 
-    if ! _cmd_install_body "$@"; then
-        if ((stack_changed == 1)); then
-            netstack_save "$prev_stack" >/dev/null 2>&1 || \
-                log_error "Failed to restore previous network stack setting"
-            rm -f -- "$CACHE_FILE" 2>/dev/null || true
-        fi
-        return 1
-    fi
-    return 0
-}
-
-_cmd_install_body() {
+    _cmd_install_body() {
     log_info "$(msg installing)"
 
     # 清空上一次操作残留的节点变量。这些是进程级全局量：同一次菜单会话里连续安装
@@ -8725,6 +8714,17 @@ _cmd_install_body() {
     if [[ "$PROTOCOL_TYPE" == "shadowsocks" ]]; then
         prompt_timesync_for_ss2022
     fi
+    }
+
+    local install_rc=0
+    _cmd_install_body "$@" || install_rc=$?
+    unset -f _cmd_install_body
+    if ((install_rc != 0 && stack_changed == 1)); then
+        netstack_save "$prev_stack" >/dev/null 2>&1 || \
+            log_error "Failed to restore previous network stack setting"
+        rm -f -- "$CACHE_FILE" 2>/dev/null || true
+    fi
+    return "$install_rc"
 }
 
 cmd_info() {
@@ -14160,7 +14160,7 @@ case "${1:-}" in
 esac
 # proxy-hub-bundle-manifest-v1
 # header-bytes=536 header-sha256=3df1cad78a529b3a24d9a027c1dd8ca2941af51a0933a381cc6cefb6b0453533
-# body-bytes=590559 body-sha256=a540b0d8d2985a551928f495c5c37102d1a7efe45681df7d6649f62776f69da1
-# build-id=a540b0d8d2985a551928f495c5c37102d1a7efe45681df7d6649f62776f69da1
+# body-bytes=590614 body-sha256=ed7b07468a919f13c56a33a095cc8bc8349556d3c6d0fd16cd8e77d51812ea65
+# build-id=ed7b07468a919f13c56a33a095cc8bc8349556d3c6d0fd16cd8e77d51812ea65
 # module-count=11
 # proxy-hub-bundle-end-v1

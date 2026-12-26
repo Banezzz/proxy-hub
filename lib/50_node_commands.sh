@@ -131,18 +131,7 @@ cmd_install() {
         fi
     fi
 
-    if ! _cmd_install_body "$@"; then
-        if ((stack_changed == 1)); then
-            netstack_save "$prev_stack" >/dev/null 2>&1 || \
-                log_error "Failed to restore previous network stack setting"
-            rm -f -- "$CACHE_FILE" 2>/dev/null || true
-        fi
-        return 1
-    fi
-    return 0
-}
-
-_cmd_install_body() {
+    _cmd_install_body() {
     log_info "$(msg installing)"
 
     # 清空上一次操作残留的节点变量。这些是进程级全局量：同一次菜单会话里连续安装
@@ -419,6 +408,17 @@ _cmd_install_body() {
     if [[ "$PROTOCOL_TYPE" == "shadowsocks" ]]; then
         prompt_timesync_for_ss2022
     fi
+    }
+
+    local install_rc=0
+    _cmd_install_body "$@" || install_rc=$?
+    unset -f _cmd_install_body
+    if ((install_rc != 0 && stack_changed == 1)); then
+        netstack_save "$prev_stack" >/dev/null 2>&1 || \
+            log_error "Failed to restore previous network stack setting"
+        rm -f -- "$CACHE_FILE" 2>/dev/null || true
+    fi
+    return "$install_rc"
 }
 
 cmd_info() {
