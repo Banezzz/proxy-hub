@@ -456,4 +456,56 @@ assert_contains "$loop_out" "LIST_FAILED" "main_menu invokes failing command"
 assert_contains "$loop_out" "Bye!" "main_menu survives non-zero command under set -e and reaches exit 0"
 SCENARIO
 
+run_scenario multi-protocol-port-manager-and-singbox-logs <<'SCENARIO'
+load_modules
+
+cat >"$NODES_DIR/v1.env" <<'EOF'
+NODE_NAME=v1
+PROTOCOL_TYPE=vision
+PORT=443
+UUID=11111111-1111-1111-1111-111111111111
+SNI=www.microsoft.com
+PRIVATE_KEY=privkey123
+PUBLIC_KEY=pubkey123
+SHORT_ID=abcd1234
+EOF
+cat >"$NODES_DIR/ss1.env" <<'EOF'
+NODE_NAME=ss1
+PROTOCOL_TYPE=shadowsocks
+PORT=9000
+SS_METHOD=2022-blake3-aes-128-gcm
+SS_PASSWORD=plain_ss_secret_123
+EOF
+XRAY_BIN=/srv/bin/nonexistent-xray
+is_port_free() { return 0; }
+sleep() { :; }
+service_restart() { printf 'restart:%s\n' "$1" >> /srv/ports.log; return 0; }
+service_is_active() { return 0; }
+open_firewall_port() { printf 'fw:%s:%s\n' "$1" "${2:-both}" >> /srv/ports.log; }
+
+# 1. Updating v1 port must leave ss1 untouched, update XRAY_CONF, and open TCP only.
+change_node_port v1 2443
+assert_eq "2443" "$(safe_read_config_value "$NODES_DIR/v1.env" "PORT")" "v1 PORT updated"
+assert_eq "9000" "$(safe_read_config_value "$NODES_DIR/ss1.env" "PORT")" "ss1 PORT untouched"
+assert_eq "2443" "$(jq -r '.inbounds[] | select(.protocol=="vless") | .port' "$XRAY_CONF")" "XRAY_CONF v1 port updated"
+assert_eq "9000" "$(jq -r '.inbounds[] | select(.protocol=="shadowsocks") | .port' "$XRAY_CONF")" "XRAY_CONF ss1 port preserved"
+assert_contains "$(cat /srv/ports.log)" "fw:2443:tcp" "Vision node opens TCP-only firewall rule"
+
+# 2. Failed xray active check rolls back v1 PORT and XRAY_CONF.
+service_is_active() { return 1; }
+if change_node_port v1 3443; then
+    fail "change_node_port should fail when xray does not become active"
+fi
+assert_eq "2443" "$(safe_read_config_value "$NODES_DIR/v1.env" "PORT")" "failed port change restores v1 PORT"
+assert_eq "2443" "$(jq -r '.inbounds[] | select(.protocol=="vless") | .port' "$XRAY_CONF")" "failed port change restores XRAY_CONF"
+
+# 3. cmd_logs exposes sing-box logs (option 3).
+clear() { :; }
+INIT_SYSTEM=systemd
+journalctl() { printf 'journal:%s\n' "$*"; }
+logs_out=$(printf '3\n\n0\n' | cmd_logs)
+assert_contains "$logs_out" "sing-box" "cmd_logs menu includes sing-box"
+assert_contains "$logs_out" "journal:-u sing-box" "cmd_logs reads sing-box journal"
+SCENARIO
+
 echo "All audit-fix contract tests passed."

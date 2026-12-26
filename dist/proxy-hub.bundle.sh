@@ -11124,13 +11124,29 @@ validate_port() {
 
 # 检查端口运行状态
 check_port_status() {
-    local port="$1"
-    if ss -tlnp 2>/dev/null | grep -q ":${port} " || \
-       ss -ulnp 2>/dev/null | grep -q ":${port} "; then
-        echo -e "${GREEN}运行中${NC}"
-    else
-        echo -e "${RED}未运行${NC}"
-    fi
+    local port="$1" transport="${2:-both}"
+    case "$transport" in
+        tcp)
+            if ss -tln 2>/dev/null | grep -qE ":${port}([[:space:]]|$)"; then
+                echo -e "${GREEN}运行中${NC}"
+                return 0
+            fi
+            ;;
+        udp)
+            if ss -uln 2>/dev/null | grep -qE ":${port}([[:space:]]|$)"; then
+                echo -e "${GREEN}运行中${NC}"
+                return 0
+            fi
+            ;;
+        *)
+            if ss -tln 2>/dev/null | grep -qE ":${port}([[:space:]]|$)" || \
+               ss -uln 2>/dev/null | grep -qE ":${port}([[:space:]]|$)"; then
+                echo -e "${GREEN}运行中${NC}"
+                return 0
+            fi
+            ;;
+    esac
+    echo -e "${RED}未运行${NC}"
 }
 
 # 开放端口 (跨系统支持)
@@ -11217,25 +11233,13 @@ open_firewall_port() {
     ((failed == 0))
 }
 
-# 获取当前端口配置
+# 获取当前 SSH 端口配置
 get_current_ports() {
     local ssh_config="/etc/ssh/sshd_config"
 
     # SSH 端口
     CURRENT_SSH=$(grep "^Port" "$ssh_config" 2>/dev/null | head -n 1 | awk '{print $2}')
     [[ -z "$CURRENT_SSH" ]] && CURRENT_SSH=22
-
-    # Xray 端口
-    if [[ -f "$XRAY_CONF" ]] && command -v jq &>/dev/null; then
-        CURRENT_VISION=$(jq -r '.inbounds[] | select(.tag=="vision_node" or .tag=="vless-reality-vision" or .settings.clients) | .port' "$XRAY_CONF" 2>/dev/null | head -1)
-        CURRENT_XHTTP=$(jq -r '.inbounds[] | select(.tag=="xhttp_node") | .port' "$XRAY_CONF" 2>/dev/null | head -1)
-    else
-        CURRENT_VISION="N/A"
-        CURRENT_XHTTP="N/A"
-    fi
-
-    [[ -z "$CURRENT_VISION" || "$CURRENT_VISION" == "null" ]] && CURRENT_VISION="N/A"
-    [[ -z "$CURRENT_XHTTP" || "$CURRENT_XHTTP" == "null" ]] && CURRENT_XHTTP="N/A"
 }
 
 SSH_ROLLBACK_PID=""
@@ -11979,93 +11983,214 @@ change_ssh_port() {
     read -n 1 -s -r -p "按任意键继续..."
 }
 
-# 修改 Vision 端口
-change_vision_port() {
-    if [[ ! -f "$XRAY_CONF" ]]; then
-        echo -e "${RED}[ERROR]${NC} Xray 配置文件不存在！"
-        read -n 1 -s -r -p "按任意键继续..."
-        return
-    fi
-
-    read -p "请输入新的 Vision 端口 [当前: $CURRENT_VISION]: " new_port
-    [[ -z "$new_port" ]] && return
-    validate_port "$new_port" || return
-
-    echo -e "${BLUE}正在修改 Vision 端口...${NC}"
-
-    # 使用 jq 修改端口
-    if command -v jq &>/dev/null; then
-        # 尝试多种 tag 名称
-        local tmp_file="${XRAY_CONF}.tmp"
-        jq --argjson port "$new_port" '
-            (.inbounds[] | select(.tag=="vision_node" or .tag=="vless-reality-vision" or (.settings.clients and .streamSettings.realitySettings)) | .port) |= $port
-        ' "$XRAY_CONF" > "$tmp_file" && mv "$tmp_file" "$XRAY_CONF"
-    fi
-
-    # 更新节点配置文件
+# Render a per-node port overview for the port manager panel.
+print_node_ports_table() {
+    local node_file n_name n_proto n_port n_xhttp_port found=0
     for node_file in "$NODES_DIR"/*.env; do
         [[ -f "$node_file" ]] || continue
-        if grep -q "^PORT=" "$node_file"; then
-            sed -i "s/^PORT=.*/PORT=$new_port/" "$node_file"
+        found=1
+        n_name=$(basename "$node_file" .env)
+        n_proto=$(safe_read_config_value "$node_file" "PROTOCOL_TYPE")
+        n_port=$(safe_read_config_value "$node_file" "PORT")
+        n_xhttp_port=$(safe_read_config_value "$node_file" "XHTTP_PORT")
+        if [[ -z "$n_proto" ]]; then
+            if [[ -n "$n_port" && -n "$n_xhttp_port" ]]; then
+                n_proto="both"
+            elif [[ -n "$n_xhttp_port" ]]; then
+                n_proto="xhttp"
+            else
+                n_proto="vision"
+            fi
         fi
+        case "$n_proto" in
+            xhttp)
+                printf "     %-16s %-10s ${YELLOW}%-10s${NC}  %s\n" \
+                    "$n_name" "xhttp" "${n_xhttp_port:-N/A}/tcp" \
+                    "$([[ -n "$n_xhttp_port" ]] && check_port_status "$n_xhttp_port" tcp || echo -e "${RED}N/A${NC}")"
+                ;;
+            both)
+                printf "     %-16s %-10s ${YELLOW}%-10s${NC}  %s\n" \
+                    "$n_name" "vision" "${n_port:-N/A}/tcp" \
+                    "$([[ -n "$n_port" ]] && check_port_status "$n_port" tcp || echo -e "${RED}N/A${NC}")"
+                printf "     %-16s %-10s ${YELLOW}%-10s${NC}  %s\n" \
+                    "$n_name" "xhttp" "${n_xhttp_port:-N/A}/tcp" \
+                    "$([[ -n "$n_xhttp_port" ]] && check_port_status "$n_xhttp_port" tcp || echo -e "${RED}N/A${NC}")"
+                ;;
+            hysteria2)
+                printf "     %-16s %-10s ${YELLOW}%-10s${NC}  %s\n" \
+                    "$n_name" "hysteria2" "${n_port:-N/A}/udp" \
+                    "$([[ -n "$n_port" ]] && check_port_status "$n_port" udp || echo -e "${RED}N/A${NC}")"
+                ;;
+            shadowsocks)
+                printf "     %-16s %-10s ${YELLOW}%-10s${NC}  %s\n" \
+                    "$n_name" "ss" "${n_port:-N/A}/t+u" \
+                    "$([[ -n "$n_port" ]] && check_port_status "$n_port" both || echo -e "${RED}N/A${NC}")"
+                ;;
+            *)
+                printf "     %-16s %-10s ${YELLOW}%-10s${NC}  %s\n" \
+                    "$n_name" "$n_proto" "${n_port:-N/A}/tcp" \
+                    "$([[ -n "$n_port" ]] && check_port_status "$n_port" tcp || echo -e "${RED}N/A${NC}")"
+                ;;
+        esac
     done
-
-    # 开放防火墙
-    open_firewall_port "$new_port"
-
-    # 重启 Xray
-    echo -e "${BLUE}[INFO]${NC} 重启 Xray 服务..."
-    service_restart xray
-
-    echo -e "${GREEN}修改成功！${NC}"
-    read -n 1 -s -r -p "按任意键继续..."
+    if ((found == 0)); then
+        echo -e "     ${GRAY}(No proxy nodes configured / 暂无已配置节点)${NC}"
+    fi
 }
 
-# 修改 XHTTP 端口
-change_xhttp_port() {
-    if [[ ! -f "$XRAY_CONF" ]]; then
-        echo -e "${RED}[ERROR]${NC} Xray 配置文件不存在！"
-        read -n 1 -s -r -p "按任意键继续..."
-        return
+# Safely update a single proxy node's port across all supported protocols,
+# regenerating only that node's core config and rolling back on failure.
+# Usage: change_node_port [NODE_NAME] [NEW_PORT] [PORT|XHTTP_PORT]
+change_node_port() {
+    local arg_node="${1:-}" arg_port="${2:-}" arg_field="${3:-}"
+    local interactive=1
+    [[ -n "$arg_node" && -n "$arg_port" ]] && interactive=0
+
+    if [[ -n "$arg_node" ]]; then
+        CURRENT_NODE_NAME="$arg_node"
+    else
+        select_node || return 1
     fi
 
-    if [[ "$CURRENT_XHTTP" == "N/A" ]]; then
-        echo -e "${YELLOW}[WARN]${NC} XHTTP 未启用"
-        read -n 1 -s -r -p "按任意键继续..."
-        return
+    load_node_for_edit || return 1
+
+    local proto="${PROTOCOL_TYPE:-vision}"
+    local target_field="PORT"
+    local current_val="$PORT"
+    local transport="tcp"
+
+    case "$proto" in
+        xhttp)
+            target_field="XHTTP_PORT"
+            current_val="$XHTTP_PORT"
+            transport="tcp"
+            ;;
+        both)
+            if [[ -n "$arg_field" ]]; then
+                target_field="$arg_field"
+            else
+                echo ""
+                echo -e "  ${GREEN}1.${NC} Vision 端口 (${PORT:-N/A})"
+                echo -e "  ${GREEN}2.${NC} XHTTP 端口 (${XHTTP_PORT:-N/A})"
+                local which
+                read -r -p "选择要修改的端口 / Select port [1-2]: " which
+                case "$which" in
+                    2) target_field="XHTTP_PORT" ;;
+                    *) target_field="PORT" ;;
+                esac
+            fi
+            if [[ "$target_field" == "XHTTP_PORT" ]]; then
+                current_val="$XHTTP_PORT"
+            else
+                target_field="PORT"
+                current_val="$PORT"
+            fi
+            transport="tcp"
+            ;;
+        hysteria2)
+            target_field="PORT"
+            current_val="$PORT"
+            transport="udp"
+            ;;
+        shadowsocks)
+            target_field="PORT"
+            current_val="$PORT"
+            transport="both"
+            ;;
+        *)
+            target_field="PORT"
+            current_val="$PORT"
+            transport="tcp"
+            ;;
+    esac
+
+    local new_port="$arg_port"
+    if [[ -z "$new_port" ]]; then
+        read -r -p "请输入新的 ${CURRENT_NODE_NAME} 端口 [当前: ${current_val:-N/A}]: " new_port
+        [[ -z "$new_port" ]] && return 0
     fi
 
-    read -p "请输入新的 XHTTP 端口 [当前: $CURRENT_XHTTP]: " new_port
-    [[ -z "$new_port" ]] && return
-    validate_port "$new_port" || return
+    validate_port "$new_port" || return 1
 
-    echo -e "${BLUE}正在修改 XHTTP 端口...${NC}"
-
-    # 使用 jq 修改端口
-    if command -v jq &>/dev/null; then
-        local tmp_file="${XRAY_CONF}.tmp"
-        jq --argjson port "$new_port" '
-            (.inbounds[] | select(.tag=="xhttp_node") | .port) |= $port
-        ' "$XRAY_CONF" > "$tmp_file" && mv "$tmp_file" "$XRAY_CONF"
-    fi
-
-    # 更新节点配置文件
-    for node_file in "$NODES_DIR"/*.env; do
-        [[ -f "$node_file" ]] || continue
-        if grep -q "^XHTTP_PORT=" "$node_file"; then
-            sed -i "s/^XHTTP_PORT=.*/XHTTP_PORT=$new_port/" "$node_file"
+    if [[ "$proto" == "both" ]]; then
+        if [[ "$target_field" == "PORT" && "$new_port" == "$XHTTP_PORT" ]] || \
+           [[ "$target_field" == "XHTTP_PORT" && "$new_port" == "$PORT" ]]; then
+            log_error "Vision and XHTTP ports must be different"
+            return 1
         fi
-    done
+    fi
 
-    # 开放防火墙
-    open_firewall_port "$new_port"
+    if [[ "$proto" == "hysteria2" || "$proto" == "shadowsocks" ]]; then
+        if hy2_hop_range_conflicts "${new_port}-${new_port}" "$CURRENT_NODE_NAME"; then
+            log_error "Port $new_port collides with another Hysteria2 node's port-hopping range"
+            return 1
+        fi
+    fi
 
-    # 重启 Xray
-    echo -e "${BLUE}[INFO]${NC} 重启 Xray 服务..."
-    service_restart xray
+    if [[ "$new_port" != "$current_val" ]] && ! is_port_free "$new_port" "$transport"; then
+        log_error "Port $new_port ($transport) is already in use"
+        return 1
+    fi
 
-    echo -e "${GREEN}修改成功！${NC}"
-    read -n 1 -s -r -p "按任意键继续..."
+    local node_file="$NODES_DIR/${CURRENT_NODE_NAME}.env"
+    local backup_env
+    backup_env=$(mktemp) || return 1
+    cp -p -- "$node_file" "$backup_env" || { rm -f -- "$backup_env"; return 1; }
+
+    local core
+    core=$(node_core_of "$proto" "$HY2_CORE")
+
+    _rollback_node_port() {
+        cp -p -- "$backup_env" "$node_file" 2>/dev/null || true
+        rm -f -- "$backup_env"
+        if [[ "$core" == "singbox" ]]; then
+            singbox_sync >/dev/null 2>&1 || log_error "Rollback of sing-box failed; run regen manually"
+        else
+            write_config >/dev/null 2>&1 && { [[ "$proto" != "hysteria2" ]] || hy2_hop_sync >/dev/null 2>&1; } && \
+                service_restart xray >/dev/null 2>&1 || log_error "Rollback of Xray failed; run regen manually"
+        fi
+    }
+
+    printf -v "$target_field" '%s' "$new_port"
+    save_env
+
+    if [[ "$core" == "singbox" ]]; then
+        if ! singbox_sync; then
+            log_error "Failed to apply new port to sing-box; rolling back"
+            _rollback_node_port
+            return 1
+        fi
+    else
+        if ! write_config; then
+            log_error "Failed to generate Xray config for new port; rolling back"
+            _rollback_node_port
+            return 1
+        fi
+        if [[ "$proto" == "hysteria2" ]] && ! hy2_hop_sync; then
+            log_error "Failed to sync Hysteria2 port-hopping rules; rolling back"
+            _rollback_node_port
+            return 1
+        fi
+        if ! service_restart xray; then
+            log_error "Xray restart failed after port change; rolling back"
+            _rollback_node_port
+            return 1
+        fi
+        sleep 1
+        if ! service_is_active xray; then
+            log_error "Xray failed to become active after port change; rolling back"
+            _rollback_node_port
+            return 1
+        fi
+    fi
+
+    rm -f -- "$backup_env"
+    open_node_firewall_ports "$proto"
+    log_info "Updated ${CURRENT_NODE_NAME} (${target_field}) to port ${new_port}"
+    if ((interactive == 1)); then
+        read -n 1 -s -r -p "按任意键继续..." || true
+    fi
+    return 0
 }
 
 # 端口管理菜单
@@ -12080,18 +12205,17 @@ cmd_ports() {
         echo ""
         echo -e "  服务              端口            状态"
         echo -e "${CYAN}───────────────────────────────────────────────────────${NC}"
-        printf "  ${GREEN}1.${NC} 修改 SSH          ${YELLOW}%-12s${NC}  %s\n" "$CURRENT_SSH" "$(check_port_status "$CURRENT_SSH")"
-        printf "  ${GREEN}2.${NC} 修改 Vision       ${YELLOW}%-12s${NC}  %s\n" "$CURRENT_VISION" "$([[ "$CURRENT_VISION" != "N/A" ]] && check_port_status "$CURRENT_VISION" || echo -e "${RED}N/A${NC}")"
-        printf "  ${GREEN}3.${NC} 修改 XHTTP        ${YELLOW}%-12s${NC}  %s\n" "$CURRENT_XHTTP" "$([[ "$CURRENT_XHTTP" != "N/A" ]] && check_port_status "$CURRENT_XHTTP" || echo -e "${RED}N/A${NC}")"
+        printf "  ${GREEN}1.${NC} 修改 SSH          ${YELLOW}%-12s${NC}  %s\n" "${CURRENT_SSH}/tcp" "$(check_port_status "$CURRENT_SSH" tcp)"
+        echo -e "  ${GREEN}2.${NC} 修改代理节点端口 (Change Proxy Node Port)"
+        print_node_ports_table
         echo -e "${CYAN}───────────────────────────────────────────────────────${NC}"
         echo -e "  ${RED}0.${NC} 返回 (Back)"
         echo ""
-        read -p "请输入选项 [0-3]: " choice
+        read -r -p "请输入选项 [0-2]: " choice || return
 
         case "$choice" in
-            1) change_ssh_port ;;
-            2) change_vision_port ;;
-            3) change_xhttp_port ;;
+            1) change_ssh_port || true ;;
+            2) change_node_port || true ;;
             0) return ;;
             *) echo -e "${RED}输入无效${NC}"; sleep 1 ;;
         esac
@@ -12110,13 +12234,14 @@ cmd_logs() {
         echo ""
         echo -e "  ${GREEN}1.${NC} Xray 日志 (最新 50 行)"
         echo -e "  ${GREEN}2.${NC} Xray 错误日志"
-        echo -e "  ${GREEN}3.${NC} SSH 登录日志"
-        echo -e "  ${GREEN}4.${NC} Fail2ban 日志"
-        echo -e "  ${GREEN}5.${NC} 系统日志"
+        echo -e "  ${GREEN}3.${NC} sing-box 日志 (最新 50 行)"
+        echo -e "  ${GREEN}4.${NC} SSH 登录日志"
+        echo -e "  ${GREEN}5.${NC} Fail2ban 日志"
+        echo -e "  ${GREEN}6.${NC} 系统日志"
         echo -e "${CYAN}───────────────────────────────────────────────────────${NC}"
         echo -e "  ${RED}0.${NC} 返回 (Back)"
         echo ""
-        read -p "请输入选项 [0-5]: " choice
+        read -r -p "请输入选项 [0-6]: " choice || return
 
         case "$choice" in
             1)
@@ -12133,7 +12258,7 @@ cmd_logs() {
                     journalctl -u xray --no-pager -n 50 2>/dev/null || echo "无法读取日志"
                 fi
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             2)
                 echo ""
@@ -12149,9 +12274,25 @@ cmd_logs() {
                     journalctl -u xray --no-pager -p err -n 50 2>/dev/null || echo "无法读取日志"
                 fi
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             3)
+                echo ""
+                echo -e "${CYAN}>>> sing-box 日志 (最新 50 行):${NC}"
+                echo ""
+                if [[ "$INIT_SYSTEM" == "openrc" ]]; then
+                    if [[ -f /var/log/sing-box.log ]]; then
+                        tail -50 /var/log/sing-box.log
+                    else
+                        echo "日志文件不存在"
+                    fi
+                else
+                    journalctl -u "$SINGBOX_SERVICE" --no-pager -n 50 2>/dev/null || echo "无法读取日志"
+                fi
+                echo ""
+                read -rp "$(msg menu_press_enter)" || true
+                ;;
+            4)
                 echo ""
                 echo -e "${CYAN}>>> SSH 登录日志:${NC}"
                 echo ""
@@ -12163,9 +12304,9 @@ cmd_logs() {
                     journalctl -u ssh -u sshd --no-pager -n 30 2>/dev/null || echo "无法读取日志"
                 fi
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
-            4)
+            5)
                 echo ""
                 echo -e "${CYAN}>>> Fail2ban 日志:${NC}"
                 echo ""
@@ -12175,9 +12316,9 @@ cmd_logs() {
                     echo "Fail2ban 日志不存在"
                 fi
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
-            5)
+            6)
                 echo ""
                 echo -e "${CYAN}>>> 系统日志 (最新 50 行):${NC}"
                 echo ""
@@ -12189,7 +12330,7 @@ cmd_logs() {
                     journalctl --no-pager -n 50 2>/dev/null || echo "无法读取日志"
                 fi
                 echo ""
-                read -rp "$(msg menu_press_enter)"
+                read -rp "$(msg menu_press_enter)" || true
                 ;;
             0) return ;;
             *) echo -e "${RED}输入无效${NC}"; sleep 1 ;;
@@ -14309,7 +14450,7 @@ case "${1:-}" in
 esac
 # proxy-hub-bundle-manifest-v1
 # header-bytes=536 header-sha256=3df1cad78a529b3a24d9a027c1dd8ca2941af51a0933a381cc6cefb6b0453533
-# body-bytes=598659 body-sha256=19bcb9e711a54d59e048981f67202ae4fe1550c7e329490ced526f07c3f6298f
-# build-id=19bcb9e711a54d59e048981f67202ae4fe1550c7e329490ced526f07c3f6298f
+# body-bytes=604137 body-sha256=a1d15286d3ac24a5b2eb0b02886efad78e250c10d0c50fa7abbcacd08b833c63
+# build-id=a1d15286d3ac24a5b2eb0b02886efad78e250c10d0c50fa7abbcacd08b833c63
 # module-count=11
 # proxy-hub-bundle-end-v1
